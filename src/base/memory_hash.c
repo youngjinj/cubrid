@@ -67,8 +67,15 @@
 #define GET_PTR_FOR_HASH(key) (((UINT64)(key)) & 0xFFFFFFFFUL)
 #endif
 
-/* obstack chunk size for HASH LIST SCAN entry payloads (tuple copies / positions) */
+/* chunk size for HASH LIST SCAN entry payloads (tuple copies / positions) */
 #define HASH_LIST_SCAN_DATA_CHUNK_SIZE (64 * 1024)
+
+/* a chunk of HASH LIST SCAN entry payloads, which follow this header */
+struct mht_hls_chunk
+{
+  MHT_HLS_CHUNK *next;
+  size_t size;			/* bytes after the header */
+};
 
 /* constants for rehash */
 static const float MHT_REHASH_TRESHOLD = 0.7f;
@@ -1082,15 +1089,10 @@ mht_create_hls (const char *name, int est_size, unsigned int (*hash_func) (const
       return NULL;
     }
 
-  /* obstack (arena) for variable-size entry payloads (tuple copy / position).
-   * The payloads are freed all at once in mht_destroy_hls, instead of one by one. */
-  ht->heap_id = db_create_ostk_heap (HASH_LIST_SCAN_DATA_CHUNK_SIZE);
-  if (ht->heap_id == 0)
-    {
-      er_set (ER_ERROR_SEVERITY, ARG_FILE_LINE, ER_OUT_OF_VIRTUAL_MEMORY, 1, HASH_LIST_SCAN_DATA_CHUNK_SIZE);
-      free_and_init (ht);
-      return NULL;
-    }
+  ht->chunks = NULL;
+  ht->curr_chunk = NULL;
+  ht->alloc_pos = NULL;
+  ht->alloc_end = NULL;
 
   /* Allocate the open-addressing slot array.
    * calloc zeroes every slot, so entry == NULL marks each slot empty. */
@@ -1100,7 +1102,6 @@ mht_create_hls (const char *name, int est_size, unsigned int (*hash_func) (const
       er_set (ER_ERROR_SEVERITY, ARG_FILE_LINE, ER_OUT_OF_VIRTUAL_MEMORY, 1,
 	      (size_t) ht_estsize * sizeof (MHT_HLS_SLOT));
 
-      db_destroy_ostk_heap (ht->heap_id);
       free_and_init (ht);
       return NULL;
     }
@@ -1109,6 +1110,7 @@ mht_create_hls (const char *name, int est_size, unsigned int (*hash_func) (const
   ht->cmp_func = cmp_func;
   ht->name = name;
   ht->size = ht_estsize;
+  ht->capacity = ht_estsize;
   ht->nentries = 0;
   ht->ncollisions = 0;
   ht->build_lru_list = false;
@@ -1232,9 +1234,113 @@ mht_destroy_hls (MHT_HLS_TABLE * ht)
   free_and_init (ht->table);
 
   /* free all payloads at once */
-  db_destroy_ostk_heap (ht->heap_id);
+  while (ht->chunks != NULL)
+    {
+      MHT_HLS_CHUNK *chunk = ht->chunks;
+
+      ht->chunks = chunk->next;
+      free_and_init (chunk);
+    }
 
   free_and_init (ht);
+}
+
+/*
+ * mht_reset_hls - empty a hash table for est_size entries, as mht_create_hls makes a new one
+ *   return: error code
+ *   ht(in/out): hash table
+ *   est_size(in): estimated number of entries
+ *
+ * Note: The slot array is kept when it holds the slots for est_size, and the payload chunks are kept to be refilled
+ *       from the first, so that a table emptied for each partition of a hash join does not give its memory back
+ *       and fault it in again.
+ */
+int
+mht_reset_hls (MHT_HLS_TABLE * ht, int est_size)
+{
+  unsigned int ht_estsize;
+
+  assert (ht != NULL);
+
+  ht_estsize = mht_hls_slot_count (est_size);
+  if (ht_estsize > ht->capacity)
+    {
+      MHT_HLS_SLOT *table = (MHT_HLS_SLOT *) calloc (ht_estsize, sizeof (MHT_HLS_SLOT));
+      if (table == NULL)
+	{
+	  er_set (ER_ERROR_SEVERITY, ARG_FILE_LINE, ER_OUT_OF_VIRTUAL_MEMORY, 1,
+		  (size_t) ht_estsize * sizeof (MHT_HLS_SLOT));
+	  return ER_OUT_OF_VIRTUAL_MEMORY;
+	}
+      free_and_init (ht->table);
+      ht->table = table;
+      ht->capacity = ht_estsize;
+    }
+  else
+    {
+      memset (ht->table, 0, (size_t) ht_estsize * sizeof (MHT_HLS_SLOT));
+    }
+
+  /* the payload chunks are refilled from the first */
+  ht->curr_chunk = NULL;
+  ht->alloc_pos = NULL;
+  ht->alloc_end = NULL;
+
+  ht->size = ht_estsize;
+  ht->nentries = 0;
+  ht->ncollisions = 0;
+
+  return NO_ERROR;
+}
+
+/*
+ * mht_alloc_hls - allocate an entry payload from the chunks of a hash table
+ *   return: the payload, or NULL if out of memory; the caller sets the error, as for db_ostk_alloc
+ *   ht(in/out): hash table
+ *   size(in): bytes of the payload
+ *
+ * Note: The payloads are freed all at once by mht_destroy_hls, and mht_reset_hls takes the chunks again from the
+ *       first. A payload larger than a chunk gets a chunk of its own.
+ */
+void *
+mht_alloc_hls (MHT_HLS_TABLE * ht, size_t size)
+{
+  MHT_HLS_CHUNK *chunk;
+  void *p;
+
+  size = DB_ALIGN (size, MAX_ALIGNMENT);
+  if (ht->alloc_pos == NULL || (size_t) (ht->alloc_end - ht->alloc_pos) < size)
+    {
+      chunk = (ht->curr_chunk == NULL) ? ht->chunks : ht->curr_chunk->next;
+      if (chunk == NULL || chunk->size < size)
+	{
+	  size_t chunk_size = MAX (HASH_LIST_SCAN_DATA_CHUNK_SIZE - sizeof (MHT_HLS_CHUNK), size);
+	  MHT_HLS_CHUNK *new_chunk = (MHT_HLS_CHUNK *) malloc (sizeof (MHT_HLS_CHUNK) + chunk_size);
+
+	  if (new_chunk == NULL)
+	    {
+	      return NULL;
+	    }
+	  new_chunk->size = chunk_size;
+	  new_chunk->next = chunk;
+	  if (ht->curr_chunk == NULL)
+	    {
+	      ht->chunks = new_chunk;
+	    }
+	  else
+	    {
+	      ht->curr_chunk->next = new_chunk;
+	    }
+	  chunk = new_chunk;
+	}
+      ht->curr_chunk = chunk;
+      ht->alloc_pos = (char *) (chunk + 1);
+      ht->alloc_end = ht->alloc_pos + chunk->size;
+    }
+
+  p = ht->alloc_pos;
+  ht->alloc_pos += size;
+  return p;
 }
 
 /*

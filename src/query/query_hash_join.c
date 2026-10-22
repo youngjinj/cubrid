@@ -52,7 +52,8 @@
 static int hjoin_execute_partitions (THREAD_ENTRY * thread_p, HASHJOIN_MANAGER * manager);
 static int hjoin_outer_fill_null_values (THREAD_ENTRY * thread_p, HASHJOIN_MANAGER * manager,
 					 HASHJOIN_CONTEXT * context);
-static int hjoin_execute_internal (THREAD_ENTRY * thread_p, HASHJOIN_MANAGER * manager, HASHJOIN_CONTEXT * context);
+static int hjoin_execute_internal (THREAD_ENTRY * thread_p, HASHJOIN_MANAGER * manager, HASHJOIN_CONTEXT * context,
+				   MHT_HLS_TABLE ** hash_table);
 
 /* Hash Join Manager */
 static int hjoin_init_manager (THREAD_ENTRY * thread_p, HASHJOIN_MANAGER * manager, XASL_NODE * xasl,
@@ -105,6 +106,7 @@ static void hjoin_clear_exec_contexts (THREAD_ENTRY * thread_p, HASHJOIN_MANAGER
 /* Hash List Scan */
 static UINT64 hjoin_estimate_hash_table_size (QFILE_LIST_ID * list_id);
 static UINT64 hjoin_calc_hash_table_size (QFILE_LIST_ID * list_id, HASH_METHOD method);
+static int hjoin_scan_prepare_hash_table (MHT_HLS_TABLE ** hash_table, int est_size);
 
 /* Hash Join Processing */
 static HASHJOIN_STATUS hjoin_check_empty_inputs (HASHJOIN_MANAGER * manager, HASHJOIN_CONTEXT * context);
@@ -139,6 +141,7 @@ qexec_hash_join (THREAD_ENTRY * thread_p, XASL_NODE * xasl, QUERY_ID query_id, V
   HASHJOIN_MANAGER manager;
   HASHJOIN_CONTEXT *single_context;
   HASHJOIN_STATUS status, part_status;
+  MHT_HLS_TABLE *hash_table = NULL;
 
   int error = NO_ERROR;
 
@@ -186,7 +189,11 @@ qexec_hash_join (THREAD_ENTRY * thread_p, XASL_NODE * xasl, QUERY_ID query_id, V
 	  /* monitor */
 	  perfmon_inc_stat (thread_p, PSTAT_QM_NUM_HASHJOINS);
 
-	  error = hjoin_execute (thread_p, &manager, single_context);
+	  error = hjoin_execute (thread_p, &manager, single_context, &hash_table);
+	  if (hash_table != NULL)
+	    {
+	      mht_destroy_hls (hash_table);
+	    }
 
 	  if (thread_is_on_trace (thread_p))
 	    {
@@ -288,6 +295,7 @@ hjoin_execute_partitions (THREAD_ENTRY * thread_p, HASHJOIN_MANAGER * manager)
 {
   HASHJOIN_CONTEXT *current_context;
   UINT32 exec_cnt, exec_index;
+  MHT_HLS_TABLE *hash_table = NULL;
 
   int error = NO_ERROR;
 
@@ -307,7 +315,7 @@ hjoin_execute_partitions (THREAD_ENTRY * thread_p, HASHJOIN_MANAGER * manager)
       current_context = manager->exec_contexts[exec_index];
 
       current_context->list_id = manager->single_context.list_id;	/* lend the result list */
-      error = hjoin_execute (thread_p, manager, current_context);
+      error = hjoin_execute (thread_p, manager, current_context, &hash_table);
       current_context->list_id = NULL;	/* take it back */
 
       if (error != NO_ERROR)
@@ -321,10 +329,20 @@ hjoin_execute_partitions (THREAD_ENTRY * thread_p, HASHJOIN_MANAGER * manager)
 	}
     }
 
+  if (hash_table != NULL)
+    {
+      mht_destroy_hls (hash_table);
+    }
+
   ASSERT_NO_ERROR_OR_INTERRUPTED ();
   return NO_ERROR;
 
 error_exit:
+  if (hash_table != NULL)
+    {
+      mht_destroy_hls (hash_table);
+    }
+
   if (error == NO_ERROR || er_errid () == NO_ERROR)
     {
       assert_release_error (er_errid () != NO_ERROR);
@@ -340,9 +358,12 @@ error_exit:
  *   thread_p(in): Thread entry.
  *   manager(in): Hash join manager containing shared state.
  *   context(in): Hash join context containing per-partition state.
+ *   hash_table(in/out): The hash table of the caller, which runs its contexts one after another with it: created on
+ *                       its first use and emptied on the next ones (hjoin_scan_init). The caller destroys it.
  */
 int
-hjoin_execute (THREAD_ENTRY * thread_p, HASHJOIN_MANAGER * manager, HASHJOIN_CONTEXT * context)
+hjoin_execute (THREAD_ENTRY * thread_p, HASHJOIN_MANAGER * manager, HASHJOIN_CONTEXT * context,
+	       MHT_HLS_TABLE ** hash_table)
 {
   HASHJOIN_STATUS status;
   int error = NO_ERROR;
@@ -374,7 +395,7 @@ hjoin_execute (THREAD_ENTRY * thread_p, HASHJOIN_MANAGER * manager, HASHJOIN_CON
       break;
 
     case HASHJOIN_STATUS_TRY:
-      error = hjoin_execute_internal (thread_p, manager, context);
+      error = hjoin_execute_internal (thread_p, manager, context, hash_table);
       break;
 
     case HASHJOIN_STATUS_END:
@@ -574,9 +595,11 @@ error_exit:
  *   thread_p(in): Thread entry.
  *   manager(in): Hash join manager containing shared state.
  *   context(in): Hash join context containing per-partition state.
+ *   hash_table(in/out): The hash table of the caller (hjoin_execute).
  */
 static int
-hjoin_execute_internal (THREAD_ENTRY * thread_p, HASHJOIN_MANAGER * manager, HASHJOIN_CONTEXT * context)
+hjoin_execute_internal (THREAD_ENTRY * thread_p, HASHJOIN_MANAGER * manager, HASHJOIN_CONTEXT * context,
+			MHT_HLS_TABLE ** hash_table)
 {
   HASHJOIN_FETCH_INFO *outer, *inner;
   HASHJOIN_FETCH_INFO *build = NULL, *probe = NULL;
@@ -607,7 +630,8 @@ hjoin_execute_internal (THREAD_ENTRY * thread_p, HASHJOIN_MANAGER * manager, HAS
   assert (probe != NULL);
 
   /* the hash scan lives in this function only: hjoin_scan_clear () at cleanup frees it on every path */
-  error = hjoin_scan_init (thread_p, &context->hash_scan, manager->key_cnt, manager->mem_limit, build->list_id);
+  error = hjoin_scan_init (thread_p, &context->hash_scan, manager->key_cnt, manager->mem_limit, build->list_id,
+			   hash_table);
   if (error != NO_ERROR)
     {
       goto error_exit;
@@ -2976,6 +3000,26 @@ hjoin_calc_hash_table_size (QFILE_LIST_ID * list_id, HASH_METHOD method)
 }
 
 /*
+ * hjoin_scan_prepare_hash_table() - create the hash table of the caller of hjoin_execute on its first use, or empty it
+ *                                   for this context; keeping its memory saves giving it back to the system and
+ *                                   faulting it in again for each partition
+ *   return: Error code (NO_ERROR if successful, error code otherwise).
+ *   hash_table(in/out): The hash table of the caller of hjoin_execute.
+ *   est_size(in): Estimated number of entries.
+ */
+static int
+hjoin_scan_prepare_hash_table (MHT_HLS_TABLE ** hash_table, int est_size)
+{
+  if (*hash_table == NULL)
+    {
+      *hash_table = mht_create_hls ("Hash Join", est_size, NULL, NULL);
+      return (*hash_table != NULL) ? NO_ERROR : er_errid ();
+    }
+
+  return mht_reset_hls (*hash_table, est_size);
+}
+
+/*
  * hjoin_scan_init() -
  *   return: Error code (NO_ERROR if successful, error code otherwise).
  *   thread_p(in): Thread entry.
@@ -2984,10 +3028,11 @@ hjoin_calc_hash_table_size (QFILE_LIST_ID * list_id, HASH_METHOD method)
  *   mem_limit(in): max_hash_list_scan_size; 0 is possible (see hjoin_check_partition), and then every size check
  *                  fails and HASH_FILE is chosen.
  *   list_id(in): List identifier to be used as build input.
+ *   hash_table(in/out): The hash table of the caller of hjoin_execute, lent to hash_scan for a memory hash method.
  */
 int
 hjoin_scan_init (THREAD_ENTRY * thread_p, HASH_LIST_SCAN * hash_scan, int key_cnt, UINT64 mem_limit,
-		 QFILE_LIST_ID * list_id)
+		 QFILE_LIST_ID * list_id, MHT_HLS_TABLE ** hash_table)
 {
   int error = NO_ERROR;
 
@@ -3028,11 +3073,12 @@ hjoin_scan_init (THREAD_ENTRY * thread_p, HASH_LIST_SCAN * hash_scan, int key_cn
 
 	  hash_scan->hash_list_scan_type = HASH_METH_IN_MEM;
 
-	  hash_scan->memory.hash_table = mht_create_hls ("Hash Join", list_id->tuple_cnt, NULL, NULL);
-	  if (hash_scan->memory.hash_table == NULL)
+	  error = hjoin_scan_prepare_hash_table (hash_table, list_id->tuple_cnt);
+	  if (error != NO_ERROR)
 	    {
 	      goto error_exit;
 	    }
+	  hash_scan->memory.hash_table = *hash_table;
 
 	  hash_scan->memory.curr_hash_entry = NULL;
 	}
@@ -3041,11 +3087,12 @@ hjoin_scan_init (THREAD_ENTRY * thread_p, HASH_LIST_SCAN * hash_scan, int key_cn
 
 	  hash_scan->hash_list_scan_type = HASH_METH_HYBRID;
 
-	  hash_scan->memory.hash_table = mht_create_hls ("Hash Join", list_id->tuple_cnt, NULL, NULL);
-	  if (hash_scan->memory.hash_table == NULL)
+	  error = hjoin_scan_prepare_hash_table (hash_table, list_id->tuple_cnt);
+	  if (error != NO_ERROR)
 	    {
 	      goto error_exit;
 	    }
+	  hash_scan->memory.hash_table = *hash_table;
 
 	  hash_scan->memory.curr_hash_entry = NULL;
 	}
@@ -3121,11 +3168,7 @@ hjoin_scan_clear (THREAD_ENTRY * thread_p, HASH_LIST_SCAN * hash_scan)
     {
     case HASH_METH_IN_MEM:
     case HASH_METH_HYBRID:
-      if (hash_scan->memory.hash_table != NULL)
-	{
-	  mht_destroy_hls (hash_scan->memory.hash_table);
-	  hash_scan->memory.hash_table = NULL;
-	}
+      hash_scan->memory.hash_table = NULL;	/* lent: the caller of hjoin_execute destroys it */
       break;
 
     case HASH_METH_HASH_FILE:
@@ -3542,7 +3585,7 @@ hjoin_build_key (THREAD_ENTRY * thread_p, HASH_LIST_SCAN * hash_scan, QFILE_LIST
     case HASH_METH_IN_MEM:
       assert (hash_scan->memory.hash_table != NULL);
 
-      entry = qdata_alloc_hscan_value (thread_p, hash_scan->memory.hash_table->heap_id, tuple_record->tpl);
+      entry = qdata_alloc_hscan_value (thread_p, hash_scan->memory.hash_table, tuple_record->tpl);
       if (entry == NULL)
 	{
 	  assert_release_error (er_errid () != NO_ERROR);
@@ -3559,7 +3602,7 @@ hjoin_build_key (THREAD_ENTRY * thread_p, HASH_LIST_SCAN * hash_scan, QFILE_LIST
     case HASH_METH_HYBRID:
       assert (hash_scan->memory.hash_table != NULL);
 
-      entry = qdata_alloc_hscan_value_OID (thread_p, hash_scan->memory.hash_table->heap_id, list_scan_id);
+      entry = qdata_alloc_hscan_value_OID (thread_p, hash_scan->memory.hash_table, list_scan_id);
       if (entry == NULL)
 	{
 	  assert_release_error (er_errid () != NO_ERROR);

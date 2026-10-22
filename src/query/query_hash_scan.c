@@ -741,15 +741,15 @@ qdata_copy_hscan_key_without_alloc (cubthread::entry * thread_p, HASH_SCAN_KEY *
  *   thread_p(in): thread
  */
 MHT_HLS_ENTRY *
-qdata_alloc_hscan_value (cubthread::entry * thread_p, HL_HEAPID heap_id, QFILE_TUPLE tpl)
+qdata_alloc_hscan_value (cubthread::entry * thread_p, MHT_HLS_TABLE * ht, QFILE_TUPLE tpl)
 {
   QFILE_TUPLE tuple;
   int tuple_size = QFILE_GET_TUPLE_LENGTH (tpl);
   MHT_HLS_ENTRY *entry;
   size_t alloc_size = sizeof (MHT_HLS_ENTRY) + tuple_size;
 
-  /* entry + tuple copy in one allocation from the table obstack; freed all at once on table destroy */
-  entry = (MHT_HLS_ENTRY *) db_ostk_alloc (heap_id, alloc_size);
+  /* entry + tuple copy in one allocation from the table payload chunks; freed all at once on table destroy */
+  entry = (MHT_HLS_ENTRY *) mht_alloc_hls (ht, alloc_size);
   if (entry == NULL)
     {
       er_set (ER_ERROR_SEVERITY, ARG_FILE_LINE, ER_OUT_OF_VIRTUAL_MEMORY, 1, alloc_size);
@@ -767,14 +767,14 @@ qdata_alloc_hscan_value (cubthread::entry * thread_p, HL_HEAPID heap_id, QFILE_T
  *   thread_p(in): thread
  */
 MHT_HLS_ENTRY *
-qdata_alloc_hscan_value_OID (cubthread::entry * thread_p, HL_HEAPID heap_id, QFILE_LIST_SCAN_ID * scan_id_p)
+qdata_alloc_hscan_value_OID (cubthread::entry * thread_p, MHT_HLS_TABLE * ht, QFILE_LIST_SCAN_ID * scan_id_p)
 {
   QFILE_TUPLE_SIMPLE_POS *simple_pos;
   MHT_HLS_ENTRY *entry;
   size_t alloc_size = sizeof (MHT_HLS_ENTRY) + sizeof (QFILE_TUPLE_SIMPLE_POS);
 
-  /* entry + tuple position in one allocation from the table obstack; freed all at once on table destroy */
-  entry = (MHT_HLS_ENTRY *) db_ostk_alloc (heap_id, alloc_size);
+  /* entry + tuple position in one allocation from the table payload chunks; freed all at once on table destroy */
+  entry = (MHT_HLS_ENTRY *) mht_alloc_hls (ht, alloc_size);
   if (entry == NULL)
     {
       er_set (ER_ERROR_SEVERITY, ARG_FILE_LINE, ER_OUT_OF_VIRTUAL_MEMORY, 1, alloc_size);

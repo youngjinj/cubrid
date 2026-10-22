@@ -155,6 +155,7 @@ struct mht_hls_slot
 };
 
 /* Memory Hash Table for HASH LIST SCAN*/
+typedef struct mht_hls_chunk MHT_HLS_CHUNK;
 typedef struct mht_hls_table MHT_HLS_TABLE;
 struct mht_hls_table
 {
@@ -163,9 +164,13 @@ struct mht_hls_table
   const char *name;
   MHT_HLS_SLOT *table;		/* The hash table (open-addressing slots) */
   unsigned int size;		/* power of two */
+  unsigned int capacity;	/* slots the table array holds, kept by mht_reset_hls; size <= capacity */
   unsigned int nentries;	/* Actual number of entries */
   unsigned int ncollisions;	/* Number of collisions in HT */
-  HL_HEAPID heap_id;		/* obstack (arena) for the entry payloads (tuple copy / position) */
+  MHT_HLS_CHUNK *chunks;	/* chunks of the entry payloads (tuple copy / position), kept by mht_reset_hls */
+  MHT_HLS_CHUNK *curr_chunk;	/* the chunk payloads go to; NULL before the first */
+  char *alloc_pos;		/* next free byte of curr_chunk */
+  char *alloc_end;		/* end of curr_chunk */
   bool build_lru_list;		/* true if LRU list must be built */
 };
 
@@ -176,6 +181,8 @@ extern MHT_HLS_TABLE *mht_create_hls (const char *name, int est_size,
 				      unsigned int (*hash_func) (const void *key, unsigned int ht_size),
 				      int (*cmp_func) (const void *key1, const void *key2));
 extern void mht_destroy_hls (MHT_HLS_TABLE * ht);
+extern int mht_reset_hls (MHT_HLS_TABLE * ht, int est_size);
+extern void *mht_alloc_hls (MHT_HLS_TABLE * ht, size_t size);
 extern int mht_dump_hls (THREAD_ENTRY * thread_p, FILE * out_fp, const MHT_HLS_TABLE * ht, const int print_id_opt,
 			 int (*print_func) (THREAD_ENTRY * thread_p, FILE * fp, const void *data, const void *type_list,
 					    void *args), const void *type_list, void *func_args);

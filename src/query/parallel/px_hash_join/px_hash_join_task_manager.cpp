@@ -602,6 +602,7 @@ namespace parallel_query
 
       spawn_manager *spawn_manager = nullptr;
       HASHJOIN_CONTEXT *context = nullptr;
+      MHT_HLS_TABLE *hash_table = nullptr;
       int error = NO_ERROR;
 
       TSCTIMEVAL total_build_time = { 0, 0 };
@@ -671,7 +672,7 @@ namespace parallel_query
 	    }
 
 	  context->list_id = m_shared_info->list_ids[m_index];
-	  error = hjoin_execute (&thread_ref, m_manager, context);
+	  error = hjoin_execute (&thread_ref, m_manager, context, &hash_table);
 	  context->list_id = nullptr;	/* lent for the join; the result stays in m_shared_info->list_ids */
 
 	  if (thread_is_on_trace (&thread_ref))
@@ -696,6 +697,11 @@ namespace parallel_query
 
 	}
       while (true);	/* next page */
+
+      if (hash_table != nullptr)
+	{
+	  mht_destroy_hls (hash_table);
+	}
 
       if (thread_is_on_trace (&thread_ref))
 	{
@@ -847,7 +853,7 @@ namespace parallel_query
       /* probe input is consumed via sector_page_iterator — no list_scan_id needed */
 
       error = hjoin_scan_init (&thread_ref, &m_context->hash_scan, m_manager->key_cnt, m_manager->mem_limit,
-			       nullptr /* skip hash table */ );
+			       nullptr /* skip hash table */, nullptr);
       if (error != NO_ERROR)
 	{
 	  m_task_manager.handle_error (thread_ref);

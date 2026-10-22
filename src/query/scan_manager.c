@@ -8985,8 +8985,8 @@ scan_build_hash_list_scan (THREAD_ENTRY * thread_p, SCAN_ID * scan_id)
 	{
 	case HASH_METH_IN_MEM:
 	  {
-	    /* store the tuple in the table obstack */
-	    entry = qdata_alloc_hscan_value (thread_p, llsidp->hlsid.memory.hash_table->heap_id, tplrec.tpl);
+	    /* store the tuple in the payload chunks of the table */
+	    entry = qdata_alloc_hscan_value (thread_p, llsidp->hlsid.memory.hash_table, tplrec.tpl);
 	    if (entry == NULL)
 	      {
 		return S_ERROR;
@@ -9000,8 +9000,8 @@ scan_build_hash_list_scan (THREAD_ENTRY * thread_p, SCAN_ID * scan_id)
 	  break;
 	case HASH_METH_HYBRID:
 	  {
-	    /* store the tuple position in the table obstack */
-	    entry = qdata_alloc_hscan_value_OID (thread_p, llsidp->hlsid.memory.hash_table->heap_id, &llsidp->lsid);
+	    /* store the tuple position in the payload chunks of the table */
+	    entry = qdata_alloc_hscan_value_OID (thread_p, llsidp->hlsid.memory.hash_table, &llsidp->lsid);
 	    if (entry == NULL)
 	      {
 		return S_ERROR;
