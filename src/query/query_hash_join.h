@@ -226,6 +226,7 @@ typedef struct hashjoin_input_split_info
 /* HASHJOIN_SPLIT_INFO */
 typedef struct hashjoin_split_info
 {
+  struct hashjoin_context *context;	/* the context whose inputs are split */
   HASHJOIN_INPUT_SPLIT_INFO outer;
   HASHJOIN_INPUT_SPLIT_INFO inner;
 } HASHJOIN_SPLIT_INFO;
@@ -419,6 +420,10 @@ int hjoin_execute (THREAD_ENTRY * thread_p, HASHJOIN_MANAGER * manager, HASHJOIN
 int hjoin_merge_qlist (THREAD_ENTRY * thread_p, HASHJOIN_MANAGER * manager, HASHJOIN_CONTEXT * context);
 int hjoin_merge_qlist_into (THREAD_ENTRY * thread_p, HASHJOIN_MANAGER * manager, QFILE_LIST_ID ** dest_list_id,
 			    QFILE_LIST_ID ** list_id);
+
+/* Hash Join Partitioning */
+int hjoin_build_partitions (THREAD_ENTRY * thread_p, HASHJOIN_MANAGER * manager, HASHJOIN_CONTEXT * context,
+			    HASHJOIN_SPLIT_INFO * split_info, HASHJOIN_WORKER_TFILE * worker_tfile);
 
 /* Hash Join Shared Split Info */
 int hjoin_init_shared_split_info (THREAD_ENTRY * thread_p, HASHJOIN_MANAGER * manager, UINT32 part_cnt,

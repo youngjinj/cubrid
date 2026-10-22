@@ -31,6 +31,7 @@
 #include "px_thread_safe_queue.hpp"	/* parallel_query::thread_safe_queue */
 #include "storage_common.h"		/* OID_INITIALIZER, S_CLOSED, VPID_SET_NULL, ... */
 
+#include <algorithm>			/* std::sort */
 #include <thread>			/* std::this_thread::yield */
 
 // XXX: SHOULD BE THE LAST INCLUDE HEADER
@@ -202,6 +203,112 @@ error_exit:
 	}
 
       goto cleanup;
+    }
+
+    /*
+     * resplit_partitions
+     */
+
+    /* input_page_cnt - the pages of both inputs of a partition split again */
+    static UINT64
+    input_page_cnt (const HASHJOIN_SPLIT_INFO &split_info)
+    {
+      return (UINT64) split_info.outer.fetch_info->list_id->page_cnt
+	     + (UINT64) split_info.inner.fetch_info->list_id->page_cnt;
+    }
+
+    int
+    resplit_partitions (cubthread::entry &thread_ref, HASHJOIN_MANAGER *manager, HASHJOIN_SPLIT_INFO *split_infos,
+			UINT32 split_info_cnt)
+    {
+      UINT64 remaining_page_cnt = 0;
+      UINT32 large_cnt = 0, split_info_index;
+      UINT32 task_cnt, task_index;
+      int error = NO_ERROR;
+
+      assert (manager != nullptr);
+      assert (split_info_cnt == 0 || split_infos != nullptr);
+
+      HASHJOIN_STATS *stats = manager->single_context.stats;
+      HASHJOIN_START_STATS start_stats = HASHJOIN_START_STATS_INITIALIZER;
+      assert (!thread_is_on_trace (&thread_ref) || stats != nullptr);
+
+      task_cnt = manager->num_parallel_threads;
+
+      THREAD_ENTRY *main_thread_p = thread_get_main_thread (&thread_ref);
+      task_manager task_manager (manager->px_worker_manager, *main_thread_p);
+      std::atomic<UINT32> next_index (0);
+
+      for (split_info_index = 0; split_info_index < split_info_cnt; split_info_index++)
+	{
+	  remaining_page_cnt += input_page_cnt (split_infos[split_info_index]);
+	}
+
+      /* the largest first: the share of a task is taken over a partition and the smaller ones */
+      std::sort (split_infos, split_infos + split_info_cnt,
+		 [] (const HASHJOIN_SPLIT_INFO &a, const HASHJOIN_SPLIT_INFO &b)
+      {
+	return input_page_cnt (a) > input_page_cnt (b);
+      });
+
+      /* a partition larger than half the share could end the split last if one task split it: all the tasks split it
+       * together (build_partitions), if each of them gets a page; the smaller ones are split by one task each, the
+       * largest first, so that those left at the end are small */
+      while (large_cnt < split_info_cnt
+	     && input_page_cnt (split_infos[large_cnt]) >= task_cnt
+	     && input_page_cnt (split_infos[large_cnt]) * task_cnt * 2 > remaining_page_cnt)
+	{
+	  remaining_page_cnt -= input_page_cnt (split_infos[large_cnt]);
+	  large_cnt++;
+	}
+
+      for (split_info_index = 0; split_info_index < large_cnt; split_info_index++)
+	{
+	  error = build_partitions (thread_ref, manager, split_infos[split_info_index].context,
+				    &split_infos[split_info_index]);
+	  if (error != NO_ERROR)
+	    {
+	      return error;
+	    }
+	}
+
+      if (large_cnt == split_info_cnt)
+	{
+	  ASSERT_NO_ERROR_OR_INTERRUPTED ();
+	  return NO_ERROR;
+	}
+
+      if (thread_is_on_trace (&thread_ref))
+	{
+	  hjoin_trace_start (&thread_ref, &start_stats);
+	}
+
+      for (task_index = 0; task_index < task_cnt; task_index++)
+	{
+	  task_manager.push_task (new serial_resplit_task (task_manager, manager, split_infos + large_cnt,
+				  split_info_cnt - large_cnt, &next_index, task_index));
+	}
+
+      task_manager.join ();
+
+      if (manager->px_worker_stats != nullptr)
+	{
+	  hjoin_trace_drain_worker_stats (&thread_ref, manager);
+	}
+      if (thread_is_on_trace (&thread_ref))
+	{
+	  hjoin_trace_end (&thread_ref, &stats->split, &start_stats);
+	}
+
+      if (task_manager.has_error ())
+	{
+	  assert_release_error (er_errid () != NO_ERROR);
+	  task_manager.clear_interrupt (thread_ref);
+	  return er_errid ();
+	}
+
+      ASSERT_NO_ERROR_OR_INTERRUPTED ();
+      return NO_ERROR;
     }
 
     /*

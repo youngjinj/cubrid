@@ -232,6 +232,24 @@ namespace parallel_query
     };
 
     /*
+     * serial_resplit_task - split again each partition it takes by itself (hjoin_build_partitions), as a partition
+     *                       within its share of the pages is too small to be split by all the tasks together
+     */
+
+    class serial_resplit_task: public base_task
+    {
+      public:
+	serial_resplit_task (task_manager &task_manager, HASHJOIN_MANAGER *manager, HASHJOIN_SPLIT_INFO *split_infos,
+			     UINT32 split_info_cnt, std::atomic<UINT32> *next_index, int index);
+	void execute (cubthread::entry &thread_ref) override;
+
+      private:
+	HASHJOIN_SPLIT_INFO *m_split_infos;	/* of the partitions split again, taken in turn by the tasks */
+	UINT32 m_split_info_cnt;
+	std::atomic<UINT32> *m_next_index;
+    };
+
+    /*
      * join_task
      */
 

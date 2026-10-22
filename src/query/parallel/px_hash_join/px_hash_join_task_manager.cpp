@@ -516,6 +516,72 @@ namespace parallel_query
     }
 
     /*
+     * serial_resplit_task
+     */
+
+    serial_resplit_task::serial_resplit_task (task_manager &task_manager, HASHJOIN_MANAGER *manager,
+	HASHJOIN_SPLIT_INFO *split_infos, UINT32 split_info_cnt, std::atomic<UINT32> *next_index, int index)
+      : base_task (task_manager, manager, index)
+      , m_split_infos (split_infos)
+      , m_split_info_cnt (split_info_cnt)
+      , m_next_index (next_index)
+    {
+      assert (m_split_infos != nullptr);
+      assert (m_next_index != nullptr);
+    }
+
+    void
+    serial_resplit_task::execute (cubthread::entry &thread_ref)
+    {
+      task_execution_guard guard (thread_ref, m_task_manager);
+
+      UINT32 split_info_index;
+      int error = NO_ERROR;
+
+      /* the partition lists of this task take new pages from its own worker tfile */
+      assert (m_index < m_manager->worker_tfile_cnt);
+
+      if (m_manager->px_worker_stats != nullptr)
+	{
+	  thread_ref.m_px_stats = hjoin_trace_get_worker_stats (m_manager, m_index);
+	  thread_ref.m_uses_px_stats = true;
+	}
+      else
+	{
+	  assert (thread_ref.m_px_stats == nullptr);
+	}
+
+      /* next partition */
+      do
+	{
+	  if (m_task_manager.has_error () || m_task_manager.check_interrupt (thread_ref))
+	    {
+	      break;		/* error_exit */
+	    }
+
+	  split_info_index = m_next_index->fetch_add (1);
+	  if (split_info_index >= m_split_info_cnt)
+	    {
+	      /* end */
+	      break;
+	    }
+
+	  error = hjoin_build_partitions (&thread_ref, m_manager, m_split_infos[split_info_index].context,
+					  &m_split_infos[split_info_index], &m_manager->worker_tfiles[m_index]);
+	  if (error != NO_ERROR)
+	    {
+	      assert_release_error (er_errid () != NO_ERROR);
+	      m_task_manager.handle_error (thread_ref);
+	      break;		/* error_exit */
+	    }
+	}
+      while (true);	/* next partition */
+
+      thread_ref.m_px_stats = nullptr;
+      thread_ref.m_uses_px_stats = false;
+    }
+
+    /*
      * join_task
      */
 

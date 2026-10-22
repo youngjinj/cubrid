@@ -38,6 +38,13 @@ namespace parallel_query
 			  HASHJOIN_SPLIT_INFO *split_info);
 
     /*
+     * resplit_partitions
+     */
+
+    int resplit_partitions (cubthread::entry &thread_ref, HASHJOIN_MANAGER *manager, HASHJOIN_SPLIT_INFO *split_infos,
+			    UINT32 split_info_cnt);
+
+    /*
      * execute_partitions
      */
 
