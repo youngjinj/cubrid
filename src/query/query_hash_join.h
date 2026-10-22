@@ -319,9 +319,6 @@ typedef struct hashjoin_context
 
   /* Splits this context comes from: 0 for the single context. */
   UINT32 level;
-  /* Multiplier of the mixed hash key giving the position of a tuple within this context (HJOIN_HASH_TO_PARTITION):
-   * 1 for the single context, the counts of hashed partitions of the splits it comes from multiplied. */
-  UINT32 divisor;
 
   /* Contexts this context hands its work to, owned by it: the partitions it is split into (hjoin_check_partition)
    * under HASHJOIN_STATUS_PARTITION and HASHJOIN_STATUS_PARALLEL, or the contexts of a parallel probe of the single

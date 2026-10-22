@@ -76,7 +76,7 @@ typedef struct hashjoin_split_writer
 int hjoin_get_split_part_id (THREAD_ENTRY *thread_p, HASHJOIN_MANAGER *manager, HASHJOIN_FETCH_INFO *fetch_info,
 			     QFILE_TUPLE_RECORD *tuple_record, HASH_SCAN_KEY *temp_key, UINT32 part_cnt,
 			     UINT32 *part_id, bool *is_skipped);
-UINT32 hjoin_get_resplit_part_id (QFILE_TUPLE_RECORD *tuple_record, UINT32 divisor, UINT32 part_cnt);
+UINT32 hjoin_get_resplit_part_id (QFILE_TUPLE_RECORD *tuple_record, UINT32 part_cnt);
 
 /* Hash Join Split Staging Buffer */
 int hjoin_init_split_staging_buffer (THREAD_ENTRY *thread_p, HASHJOIN_SPLIT_STAGING_BUFFER *staging_buffer,

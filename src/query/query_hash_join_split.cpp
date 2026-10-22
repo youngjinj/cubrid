@@ -108,11 +108,10 @@ hjoin_get_split_part_id (THREAD_ENTRY *thread_p, HASHJOIN_MANAGER *manager, HASH
  *                               it at the first split; the partition of NULL join keys is not split again
  *   return: Partition of the tuple.
  *   tuple_record(in): Tuple.
- *   divisor(in): Multiplier of the mixed hash key giving the position of the tuple in its partition (HASHJOIN_CONTEXT).
  *   part_cnt(in): Number of partitions.
  */
 UINT32
-hjoin_get_resplit_part_id (QFILE_TUPLE_RECORD *tuple_record, UINT32 divisor, UINT32 part_cnt)
+hjoin_get_resplit_part_id (QFILE_TUPLE_RECORD *tuple_record, UINT32 part_cnt)
 {
   UINT32 hash_key, sub_hash_key;
 
@@ -121,8 +120,13 @@ hjoin_get_resplit_part_id (QFILE_TUPLE_RECORD *tuple_record, UINT32 divisor, UIN
 
   hash_key = (UINT32) OR_GET_INT (hjoin_locate_tuple_hash_key (tuple_record));
 
-  /* the position of the mixed key within its partition of the first split */
-  sub_hash_key = (UINT32) ((UINT64) HJOIN_HASH_MIX (hash_key) * divisor);
+  /* the hash key mixed again (murmur3 fmix32), not the position of the mixed key in its partition: the keys of a
+   * partition may fill only a part of its range, and their positions would leave most partitions of its split empty */
+  sub_hash_key = hash_key ^ (hash_key >> 16);
+  sub_hash_key *= 0x85EBCA6BU;
+  sub_hash_key ^= sub_hash_key >> 13;
+  sub_hash_key *= 0xC2B2AE35U;
+  sub_hash_key ^= sub_hash_key >> 16;
 
   return HJOIN_HASH_TO_PARTITION (sub_hash_key, part_cnt);
 }

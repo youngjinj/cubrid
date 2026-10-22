@@ -827,8 +827,6 @@ hjoin_init_manager (THREAD_ENTRY * thread_p, HASHJOIN_MANAGER * manager, XASL_NO
   context->after_join_pred = manager->after_join_pred;
   context->val_descr = manager->val_descr;
 
-  context->divisor = 1;		/* the mixed hash key itself */
-
   assert (context->status == HASHJOIN_STATUS_NONE);
 
   /* contexts */
@@ -1759,7 +1757,7 @@ hjoin_split_qlist (THREAD_ENTRY * thread_p, HASHJOIN_MANAGER * manager, HASHJOIN
 	    }
 
 	  /* a partition split again: by the hash key stored in the tuple at the first split */
-	  part_id = hjoin_get_resplit_part_id (&tuple_record, context->divisor, part_cnt);
+	  part_id = hjoin_get_resplit_part_id (&tuple_record, part_cnt);
 
 	  if (QFILE_GET_OVERFLOW_PAGE_ID (list_scan_id.curr_pgptr) != NULL_PAGEID)
 	    {
@@ -2755,7 +2753,7 @@ hjoin_init_part_contexts (THREAD_ENTRY * thread_p, HASHJOIN_MANAGER * manager, H
 
   HASHJOIN_CONTEXT *contexts = NULL, *current_context;
 
-  UINT32 hash_part_cnt, part_index;
+  UINT32 part_index;
   int side;
 
   int error = NO_ERROR;
@@ -2768,9 +2766,6 @@ hjoin_init_part_contexts (THREAD_ENTRY * thread_p, HASHJOIN_MANAGER * manager, H
   assert (part_cnt > 1);
   assert (split_info != NULL);
   assert (part_contexts != NULL);
-
-  /* the partition of NULL join keys, last among the partitions of the single context, takes no hash value */
-  hash_part_cnt = part_cnt - ((context->level == 0 && IS_NULL_FILL_JOIN_TYPE (manager->join_type)) ? 1 : 0);
 
   error = hjoin_init_split_info (thread_p, manager, context, part_cnt, split_info);
   if (error != NO_ERROR)
@@ -2824,7 +2819,6 @@ hjoin_init_part_contexts (THREAD_ENTRY * thread_p, HASHJOIN_MANAGER * manager, H
       current_context->val_descr = context->val_descr;
 
       current_context->level = context->level + 1;
-      current_context->divisor = context->divisor * hash_part_cnt;
     }
 
   *part_contexts = contexts;

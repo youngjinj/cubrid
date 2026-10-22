@@ -475,7 +475,7 @@ namespace parallel_query
 			       bool *is_skipped)
     {
       *is_skipped = false;
-      *part_id = hjoin_get_resplit_part_id (tuple_record, m_context->divisor, m_context->child_cnt);
+      *part_id = hjoin_get_resplit_part_id (tuple_record, m_context->child_cnt);
 
       return NO_ERROR;
     }
