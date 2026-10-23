@@ -259,7 +259,11 @@ qexec_hash_join (THREAD_ENTRY * thread_p, XASL_NODE * xasl, QUERY_ID query_id, V
 
   qfile_destroy_list (thread_p, xasl->list_id);	/* may be unnecessary */
   assert (!XASL_IS_FLAGED (xasl, XASL_TOP_MOST_XASL) || QFILE_LIST_IS_BACKWARD (single_context->list_id));
-  qfile_copy_list_id (xasl->list_id, single_context->list_id, false, QFILE_MOVE_DEPENDENT);
+  error = qfile_copy_list_id (xasl->list_id, single_context->list_id, false, QFILE_MOVE_DEPENDENT);
+  if (error != NO_ERROR)
+    {
+      goto error_exit;
+    }
   QFILE_FREE_AND_INIT_LIST_ID (single_context->list_id);
 
   ASSERT_NO_ERROR_OR_INTERRUPTED ();
