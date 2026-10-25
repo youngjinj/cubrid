@@ -56,6 +56,9 @@ typedef struct hashjoin_split_landing_buffer
   int *part_last;
   UINT32 *filled_parts;		/* partitions that have entries, in the order of their first entry */
   UINT32 filled_cnt;
+  /* Images of the pages a writer fills with the tuples of one partition before they are linked to its partition list
+   * (parallel split): the page being filled and the full one waiting for its next link. In the block of buffer. */
+  PAGE_PTR page_images[2];
 } HASHJOIN_SPLIT_LANDING_BUFFER;
 
 /* HASHJOIN_SPLIT_WRITER */
