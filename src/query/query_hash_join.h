@@ -250,7 +250,6 @@ typedef struct hashjoin_shared_split_info
   // *INDENT-ON*
 } HASHJOIN_SHARED_SPLIT_INFO;
 
-
 /* HASHJOIN_SHARED_PROBE_INFO */
 typedef struct hashjoin_shared_probe_info
 {
@@ -415,13 +414,11 @@ int qexec_hash_join (THREAD_ENTRY * thread_p, XASL_NODE * xasl, QUERY_ID query_i
 /* Hash Join Execution */
 int hjoin_execute (THREAD_ENTRY * thread_p, HASHJOIN_MANAGER * manager, HASHJOIN_CONTEXT * context,
 		   MHT_HLS_TABLE ** hash_table);
-int hjoin_merge_qlist (THREAD_ENTRY * thread_p, HASHJOIN_MANAGER * manager, HASHJOIN_CONTEXT * context);
-int hjoin_merge_qlist_into (THREAD_ENTRY * thread_p, HASHJOIN_MANAGER * manager, QFILE_LIST_ID ** dest_list_id,
-			    QFILE_LIST_ID ** list_id);
+int hjoin_merge_qlist (THREAD_ENTRY * thread_p, HASHJOIN_MANAGER * manager, QFILE_LIST_ID ** list_id);
 
 /* Hash Join Partitioning */
-int hjoin_build_partitions (THREAD_ENTRY * thread_p, HASHJOIN_MANAGER * manager, HASHJOIN_CONTEXT * context,
-			    HASHJOIN_SPLIT_INFO * split_info, HASHJOIN_WORKER_TFILE * worker_tfile);
+int hjoin_build_partitions (THREAD_ENTRY * thread_p, HASHJOIN_MANAGER * manager, HASHJOIN_SPLIT_INFO * split_info,
+			    HASHJOIN_WORKER_TFILE * worker_tfile);
 
 /* Hash Join Shared Split Info */
 int hjoin_init_shared_split_info (THREAD_ENTRY * thread_p, HASHJOIN_MANAGER * manager, UINT32 part_cnt,

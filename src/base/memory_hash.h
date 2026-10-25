@@ -169,8 +169,6 @@ struct mht_hls_table
   unsigned int ncollisions;	/* Number of collisions in HT */
   MHT_HLS_CHUNK *chunks;	/* chunks of the entry payloads (tuple copy / position), kept by mht_reset_hls */
   MHT_HLS_CHUNK *curr_chunk;	/* the chunk payloads go to; NULL before the first */
-  char *alloc_pos;		/* next free byte of curr_chunk */
-  char *alloc_end;		/* end of curr_chunk */
   bool build_lru_list;		/* true if LRU list must be built */
 };
 

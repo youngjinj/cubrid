@@ -86,17 +86,19 @@ namespace parallel_query
     }
 
     int
-    build_partitions (cubthread::entry &thread_ref, HASHJOIN_MANAGER *manager, HASHJOIN_CONTEXT *context,
-		      HASHJOIN_SPLIT_INFO *split_info)
+    build_partitions (cubthread::entry &thread_ref, HASHJOIN_MANAGER *manager, HASHJOIN_SPLIT_INFO *split_info)
     {
+      HASHJOIN_CONTEXT *context;
       HASHJOIN_SHARED_SPLIT_INFO shared_info;
       HASHJOIN_SPLIT_STAGING_BUFFER staging_buffer = { nullptr, 0 };
       UINT32 task_cnt, task_index;
       int error = NO_ERROR;
 
       assert (manager != nullptr);
-      assert (context != nullptr);
       assert (split_info != nullptr);
+      assert (split_info->context != nullptr);
+
+      context = split_info->context;
 
       HASHJOIN_STATS *stats = manager->single_context.stats;
       HASHJOIN_START_STATS start_stats = HASHJOIN_START_STATS_INITIALIZER;
@@ -154,8 +156,8 @@ namespace parallel_query
 
 	      for (task_index = 0; task_index < task_cnt; task_index++)
 		{
-		  task = new resplit_task (task_manager, manager, context, input, &shared_info, &staging_buffer,
-					   &vpid_queue, task_index);
+		  task = new resplit_task (task_manager, manager, input, &shared_info, &staging_buffer, &vpid_queue,
+					   task_index);
 		  task_manager.push_task (task);
 		}
 
@@ -264,8 +266,7 @@ error_exit:
 
       for (split_info_index = 0; split_info_index < large_cnt; split_info_index++)
 	{
-	  error = build_partitions (thread_ref, manager, split_infos[split_info_index].context,
-				    &split_infos[split_info_index]);
+	  error = build_partitions (thread_ref, manager, &split_infos[split_info_index]);
 	  if (error != NO_ERROR)
 	    {
 	      return error;
@@ -367,8 +368,7 @@ error_exit:
 
 	  if (!task_manager.has_error () && error == NO_ERROR)
 	    {
-	      error = hjoin_merge_qlist_into (&thread_ref, manager, &manager->single_context.list_id,
-					      &shared_info.list_ids[task_index]);
+	      error = hjoin_merge_qlist (&thread_ref, manager, &shared_info.list_ids[task_index]);
 	    }
 
 	  if (shared_info.list_ids[task_index] != nullptr)
@@ -553,14 +553,12 @@ error_exit:
       context_cnt = manager->num_parallel_threads;
       assert (context_cnt > 1);
 
-      /* calloc, as the contexts of a partitioned join are (hjoin_clear_manager frees both) */
-      contexts = (HASHJOIN_CONTEXT *) calloc (context_cnt, sizeof (HASHJOIN_CONTEXT));
+      contexts = (HASHJOIN_CONTEXT *) db_private_alloc (&thread_ref, context_cnt * sizeof (HASHJOIN_CONTEXT));
       if (contexts == nullptr)
 	{
-	  er_set (ER_ERROR_SEVERITY, ARG_FILE_LINE, ER_OUT_OF_VIRTUAL_MEMORY, 1, context_cnt * sizeof (HASHJOIN_CONTEXT));
-	  error = ER_OUT_OF_VIRTUAL_MEMORY;
 	  goto error_exit;
 	}
+      memset (contexts, 0, context_cnt * sizeof (HASHJOIN_CONTEXT));
 
       for (context_index = 0; context_index < context_cnt; context_index++)
 	{
@@ -611,7 +609,7 @@ error_exit:
 	      clear_context (thread_ref, &contexts[context_index]);
 	    }
 
-	  free_and_init (contexts);
+	  db_private_free_and_init (&thread_ref, contexts);
 	}
 
       if (thread_is_on_trace (&thread_ref))
@@ -744,7 +742,7 @@ error_exit:
 	      continue;
 	    }
 
-	  error = hjoin_merge_qlist (&thread_ref, manager, current_context);
+	  error = hjoin_merge_qlist (&thread_ref, manager, &current_context->list_id);
 
 	  if (error != NO_ERROR)
 	    {

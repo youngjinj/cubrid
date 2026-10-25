@@ -75,6 +75,7 @@ struct mht_hls_chunk
 {
   MHT_HLS_CHUNK *next;
   size_t size;			/* bytes after the header */
+  size_t used;			/* bytes taken from the start, while it is curr_chunk */
 };
 
 /* constants for rehash */
@@ -1091,8 +1092,6 @@ mht_create_hls (const char *name, int est_size, unsigned int (*hash_func) (const
 
   ht->chunks = NULL;
   ht->curr_chunk = NULL;
-  ht->alloc_pos = NULL;
-  ht->alloc_end = NULL;
 
   /* Allocate the open-addressing slot array.
    * calloc zeroes every slot, so entry == NULL marks each slot empty. */
@@ -1283,8 +1282,6 @@ mht_reset_hls (MHT_HLS_TABLE * ht, int est_size)
 
   /* the payload chunks are refilled from the first */
   ht->curr_chunk = NULL;
-  ht->alloc_pos = NULL;
-  ht->alloc_end = NULL;
 
   ht->size = ht_estsize;
   ht->nentries = 0;
@@ -1309,7 +1306,8 @@ mht_alloc_hls (MHT_HLS_TABLE * ht, size_t size)
   void *p;
 
   size = DB_ALIGN (size, MAX_ALIGNMENT);
-  if (ht->alloc_pos == NULL || (size_t) (ht->alloc_end - ht->alloc_pos) < size)
+  chunk = ht->curr_chunk;
+  if (chunk == NULL || chunk->size - chunk->used < size)
     {
       chunk = (ht->curr_chunk == NULL) ? ht->chunks : ht->curr_chunk->next;
       if (chunk == NULL || chunk->size < size)
@@ -1333,13 +1331,12 @@ mht_alloc_hls (MHT_HLS_TABLE * ht, size_t size)
 	    }
 	  chunk = new_chunk;
 	}
+      chunk->used = 0;
       ht->curr_chunk = chunk;
-      ht->alloc_pos = (char *) (chunk + 1);
-      ht->alloc_end = ht->alloc_pos + chunk->size;
     }
 
-  p = ht->alloc_pos;
-  ht->alloc_pos += size;
+  p = (char *) (chunk + 1) + chunk->used;
+  chunk->used += size;
   return p;
 }
 

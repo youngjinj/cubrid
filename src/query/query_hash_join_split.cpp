@@ -27,13 +27,13 @@
 #include "memory_alloc.h"	/* db_private_alloc, DB_ALIGN */
 #include "object_representation.h"	/* OR_GET_INT for QFILE_GET_TUPLE_LENGTH */
 #include "qfile_tuple_layout.h"	/* qfile_type_list_note_tuple */
-#include "query_hash_join_constants.hpp"	/* HASHJOIN_SPLIT_LANDING_BUFFER_SIZE, ... */
-#include "query_manager.h"	/* QMGR_TEMP_FILE, qmgr_alloc_external_file_page, qmgr_copy_to_external_file_page */
+#include "query_manager.h"	/* QMGR_TEMP_FILE */
 
 // XXX: SHOULD BE THE LAST INCLUDE HEADER
 #include "memory_wrapper.hpp"
 
 /* Hash Join Split Writer */
+static PAGE_PTR hjoin_get_staged_page (HASHJOIN_SPLIT_STAGING_BUFFER *staging_buffer, UINT32 part_id);
 static int hjoin_prepend_pages_to_part_list (THREAD_ENTRY *thread_p, HASHJOIN_SPLIT_WRITER *writer, UINT32 part_id);
 static int hjoin_append_to_part_list (THREAD_ENTRY *thread_p, HASHJOIN_SPLIT_WRITER *writer, UINT32 part_id,
 				      QFILE_TUPLE tuple, const VPID *ovf_vpid);
@@ -150,19 +150,16 @@ hjoin_init_split_landing_buffer (THREAD_ENTRY *thread_p, HASHJOIN_SPLIT_LANDING_
   assert (landing_buffer != NULL);
   assert (part_cnt > 1);
 
-  /* one block: the tuple area, the two page images, then part_first, part_last and filled_parts of part_cnt entries
-   * each */
+  /* one block: the tuple area, the page image, then part_first, part_last and filled_parts of part_cnt entries each */
   landing_buffer->buffer =
-	  (char *) db_private_alloc (thread_p, HASHJOIN_SPLIT_LANDING_BUFFER_SIZE + 2 * DB_PAGESIZE
-				     + 3 * part_cnt * sizeof (int));
+	  (char *) db_private_alloc (thread_p, HASHJOIN_SPLIT_LANDING_BUFFER_SIZE + DB_PAGESIZE + 3 * part_cnt * sizeof (int));
   if (landing_buffer->buffer == NULL)
     {
       assert_release_error (er_errid () != NO_ERROR);
       return er_errid ();
     }
-  landing_buffer->page_images[0] = (PAGE_PTR) (landing_buffer->buffer + HASHJOIN_SPLIT_LANDING_BUFFER_SIZE);
-  landing_buffer->page_images[1] = landing_buffer->page_images[0] + DB_PAGESIZE;
-  landing_buffer->part_first = (int *) (landing_buffer->page_images[1] + DB_PAGESIZE);
+  landing_buffer->page_image = (PAGE_PTR) (landing_buffer->buffer + HASHJOIN_SPLIT_LANDING_BUFFER_SIZE);
+  landing_buffer->part_first = (int *) (landing_buffer->page_image + DB_PAGESIZE);
   landing_buffer->part_last = landing_buffer->part_first + part_cnt;
   landing_buffer->filled_parts = (UINT32 *) (landing_buffer->part_last + part_cnt);
   landing_buffer->buffer_used = 0;
@@ -189,14 +186,13 @@ hjoin_clear_split_landing_buffer (THREAD_ENTRY *thread_p, HASHJOIN_SPLIT_LANDING
   assert (thread_p != NULL);
   assert (landing_buffer != NULL);
 
-  /* page_images, part_first, part_last and filled_parts are in the block of buffer */
+  /* page_image, part_first, part_last and filled_parts are in the block of buffer */
   if (landing_buffer->buffer != NULL)
     {
       db_private_free_and_init (thread_p, landing_buffer->buffer);
     }
 
-  landing_buffer->page_images[0] = NULL;
-  landing_buffer->page_images[1] = NULL;
+  landing_buffer->page_image = NULL;
   landing_buffer->part_first = NULL;
   landing_buffer->part_last = NULL;
   landing_buffer->filled_parts = NULL;
@@ -393,6 +389,31 @@ hjoin_flush_split_writer (THREAD_ENTRY *thread_p, HASHJOIN_SPLIT_WRITER *writer)
 }
 
 /*
+ * hjoin_get_staged_page() - the staged page of a partition, allocated when the partition gets its first tuple; called
+ *                           under the mutex of the partition in a parallel split
+ *   return: The staged page, or NULL if out of memory.
+ *   staging_buffer(in/out): Staging buffer of the split.
+ *   part_id(in): Partition.
+ */
+static PAGE_PTR
+hjoin_get_staged_page (HASHJOIN_SPLIT_STAGING_BUFFER *staging_buffer, UINT32 part_id)
+{
+  PAGE_PTR *staged_page = &staging_buffer->pages[part_id];
+
+  if (*staged_page == NULL)
+    {
+      /* calloc, not db_private_alloc: the main thread frees the pages of all writers */
+      *staged_page = (PAGE_PTR) calloc (1, DB_PAGESIZE);
+      if (*staged_page == NULL)
+	{
+	  er_set (ER_ERROR_SEVERITY, ARG_FILE_LINE, ER_OUT_OF_VIRTUAL_MEMORY, 1, (size_t) DB_PAGESIZE);
+	}
+    }
+
+  return *staged_page;
+}
+
+/*
  * hjoin_prepend_pages_to_part_list() - put the pages the tuples of a partition in the landing buffer fill before the
  *                                      first page of its partition list; they are written outside its mutex
  *   return: Error code (NO_ERROR if successful, error code otherwise).
@@ -400,26 +421,21 @@ hjoin_flush_split_writer (THREAD_ENTRY *thread_p, HASHJOIN_SPLIT_WRITER *writer)
  *   writer(in/out): Split writer of a parallel split. part_first of the partition is moved past the tuples taken.
  *   part_id(in): Partition of a forward list.
  *
- * Note: The tuples of the last page, which is not full, and the tuples from a tuple longer than a page on are left to
- *       hjoin_append_to_part_list. A partition list is read only forward, so the prev links of the pages are not set.
+ * Note: The pages are made by qfile_add_tuple_to_staged_page on a list of this writer alone, which writes each page
+ *       when the next one starts; its last page waits in page_image for its next link. The tuples of the page that
+ *       is not full, and the tuples from a tuple longer than a page on, are left to hjoin_append_to_part_list.
  */
 static int
 hjoin_prepend_pages_to_part_list (THREAD_ENTRY *thread_p, HASHJOIN_SPLIT_WRITER *writer, UINT32 part_id)
 {
   HASHJOIN_SPLIT_LANDING_BUFFER *landing_buffer;
   HASHJOIN_WORKER_TFILE *worker_tfile;
-  QFILE_LIST_ID *list_id;
-  PAGE_PTR page, full_page = NULL, *staged_page;
+  QFILE_LIST_ID *list_id, pages;
+  PAGE_PTR staged_page;
   QFILE_TUPLE tuple;
-  VPID first_vpid, full_vpid, vpid;
-  int entry_offset, page_entry_offset = -1, offset = QFILE_PAGE_HEADER_SIZE, tuple_length, last_tuple_length = 0;
-  int full_offset = 0, full_tuple_length = 0;
-  int page_tuple_cnt = 0, full_page_cnt = 0, full_tuple_cnt = 0;
+  int first_offset, entry_offset, page_entry_offset, offset, tuple_length;
   bool is_staged = false;
   int error = NO_ERROR;
-#if !defined(NDEBUG)
-  int taken_first;
-#endif
 
   assert (thread_p != NULL);
   assert (writer != NULL);
@@ -430,100 +446,51 @@ hjoin_prepend_pages_to_part_list (THREAD_ENTRY *thread_p, HASHJOIN_SPLIT_WRITER 
   list_id = writer->part_list_id[part_id];
   assert (!QFILE_LIST_IS_BACKWARD (list_id));
 
-  VPID_SET_NULL (&first_vpid);
-  VPID_SET_NULL (&full_vpid);
-  page = landing_buffer->page_images[0];
-
-  for (entry_offset = landing_buffer->part_first[part_id]; entry_offset != -1;
-       entry_offset = * (int *) (landing_buffer->buffer + entry_offset))
+  /* the first tuple of the page that is not full, by the rule of qfile_add_tuple_to_staged_page */
+  first_offset = landing_buffer->part_first[part_id];
+  page_entry_offset = first_offset;
+  offset = QFILE_PAGE_HEADER_SIZE;
+  for (entry_offset = first_offset; entry_offset != -1; entry_offset = * (int *) (landing_buffer->buffer + entry_offset))
     {
-      tuple = landing_buffer->buffer + entry_offset + HASHJOIN_SPLIT_LANDING_ENTRY_HEADER_SIZE;
-      tuple_length = QFILE_GET_TUPLE_LENGTH (tuple);
+      tuple_length = QFILE_GET_TUPLE_LENGTH (landing_buffer->buffer + entry_offset
+					     + HASHJOIN_SPLIT_LANDING_ENTRY_HEADER_SIZE);
       if (tuple_length > QFILE_MAX_TUPLE_SIZE_IN_PAGE)
 	{
 	  /* the staged page writes its overflow pages */
 	  break;
 	}
 
-      if (page_tuple_cnt > 0 && offset + tuple_length > DB_PAGESIZE)
+      if (entry_offset != page_entry_offset && offset + tuple_length > DB_PAGESIZE)
 	{
-	  /* page is full: its place, then the previous full page is written with its next link */
-#if defined (SERVER_MODE)
-	  if (qmgr_is_query_interrupted (thread_p, list_id->query_id) == true)
-	    {
-	      er_set (ER_ERROR_SEVERITY, ARG_FILE_LINE, ER_INTERRUPTED, 0);
-	      return ER_INTERRUPTED;
-	    }
-#endif /* SERVER_MODE */
-	  if (worker_tfile->free_vpid_cnt > 0)
-	    {
-	      vpid = worker_tfile->free_vpids[--worker_tfile->free_vpid_cnt];
-	    }
-	  else
-	    {
-	      error = qmgr_alloc_external_file_page (thread_p, &vpid, worker_tfile->tfile);
-	      if (error != NO_ERROR)
-		{
-		  return error;
-		}
-	    }
-
-	  if (full_page == NULL)
-	    {
-	      first_vpid = vpid;
-	    }
-	  else
-	    {
-	      QFILE_PUT_NEXT_VPID (full_page, &vpid);
-	      error = qmgr_copy_to_external_file_page (thread_p, &full_vpid, worker_tfile->tfile, full_page);
-	      if (error != NO_ERROR)
-		{
-		  return error;
-		}
-	    }
-
-	  full_page = page;
-	  full_vpid = vpid;
-	  full_offset = offset;
-	  full_tuple_length = last_tuple_length;
-	  full_page_cnt++;
-	  full_tuple_cnt += page_tuple_cnt;
-
-	  page = (page == landing_buffer->page_images[0]) ? landing_buffer->page_images[1] : landing_buffer->page_images[0];
-	  page_tuple_cnt = 0;
-	}
-
-      if (page_tuple_cnt == 0)
-	{
-	  /* page header: an empty page the tuple goes to */
-	  QFILE_PUT_TUPLE_COUNT (page, 0);
-	  QFILE_PUT_PREV_VPID_NULL (page);
-	  QFILE_PUT_NEXT_VPID_NULL (page);
-	  QFILE_PUT_LAST_TUPLE_OFFSET (page, QFILE_PAGE_HEADER_SIZE);
-	  QFILE_PUT_OVERFLOW_VPID_NULL (page);
-	  offset = QFILE_PAGE_HEADER_SIZE;
 	  page_entry_offset = entry_offset;
+	  offset = QFILE_PAGE_HEADER_SIZE;
 	}
-
-      QFILE_PUT_TUPLE_COUNT (page, QFILE_GET_TUPLE_COUNT (page) + 1);
-      QFILE_PUT_LAST_TUPLE_OFFSET (page, offset);
-      memcpy ((char *) page + offset, tuple, tuple_length);
       offset += tuple_length;
-      last_tuple_length = tuple_length;
-      page_tuple_cnt++;
     }
 
-  if (full_page == NULL)
+  if (page_entry_offset == first_offset)
     {
       /* no page is full: all go through the staged page */
       return NO_ERROR;
     }
 
-  /* the tuple that does not fit in a full page starts the next page, so the page being filled has a tuple */
-  assert (page_tuple_cnt > 0);
-#if !defined(NDEBUG)
-  taken_first = landing_buffer->part_first[part_id];
-#endif
+  QFILE_CLEAR_LIST_ID (&pages);
+  pages.query_id = list_id->query_id;
+  for (entry_offset = first_offset; entry_offset != page_entry_offset;
+       entry_offset = * (int *) (landing_buffer->buffer + entry_offset))
+    {
+      tuple = landing_buffer->buffer + entry_offset + HASHJOIN_SPLIT_LANDING_ENTRY_HEADER_SIZE;
+      error = qfile_add_tuple_to_staged_page (thread_p, &pages, landing_buffer->page_image, worker_tfile->tfile, tuple,
+					      NULL, worker_tfile->free_vpids, &worker_tfile->free_vpid_cnt);
+      if (error != NO_ERROR)
+	{
+	  return error;
+	}
+    }
+
+  /* the tuple left first starts a page: it does not fit in the last page */
+  assert (pages.last_offset + QFILE_GET_TUPLE_LENGTH (landing_buffer->buffer + page_entry_offset
+	  + HASHJOIN_SPLIT_LANDING_ENTRY_HEADER_SIZE) > DB_PAGESIZE);
   landing_buffer->part_first[part_id] = page_entry_offset;
 
   {
@@ -534,34 +501,28 @@ hjoin_prepend_pages_to_part_list (THREAD_ENTRY *thread_p, HASHJOIN_SPLIT_WRITER 
     if (VPID_ISNULL (&list_id->first_vpid))
       {
 	/* the pages are the list: its last page is staged, as hjoin_append_to_part_list keeps it */
-	staged_page = &writer->staging_buffer->pages[part_id];
-	if (*staged_page == NULL)
+	staged_page = hjoin_get_staged_page (writer->staging_buffer, part_id);
+	if (staged_page == NULL)
 	  {
-	    /* calloc, not db_private_alloc: the main thread frees the pages of all writers */
-	    *staged_page = (PAGE_PTR) calloc (1, DB_PAGESIZE);
-	    if (*staged_page == NULL)
-	      {
-		er_set (ER_ERROR_SEVERITY, ARG_FILE_LINE, ER_OUT_OF_VIRTUAL_MEMORY, 1, (size_t) DB_PAGESIZE);
-		return ER_OUT_OF_VIRTUAL_MEMORY;
-	      }
+	    return ER_OUT_OF_VIRTUAL_MEMORY;
 	  }
-	memcpy (*staged_page, full_page, DB_PAGESIZE);
-	list_id->last_vpid = full_vpid;
-	list_id->last_offset = full_offset;
-	list_id->lasttpl_len = full_tuple_length;
+	memcpy (staged_page, landing_buffer->page_image, DB_PAGESIZE);
+	list_id->last_vpid = pages.last_vpid;
+	list_id->last_offset = pages.last_offset;
+	list_id->lasttpl_len = pages.lasttpl_len;
 	is_staged = true;
       }
     else
       {
-	QFILE_PUT_NEXT_VPID (full_page, &list_id->first_vpid);
+	QFILE_PUT_NEXT_VPID (landing_buffer->page_image, &list_id->first_vpid);
       }
-    list_id->first_vpid = first_vpid;
-    list_id->page_cnt += full_page_cnt;
-    list_id->tuple_cnt += full_tuple_cnt;
+    list_id->first_vpid = pages.first_vpid;
+    list_id->page_cnt += pages.page_cnt;
+    list_id->tuple_cnt += pages.tuple_cnt;
 
 #if !defined(NDEBUG)
     /* under the mutex, as the staged page notes its tuples */
-    for (entry_offset = taken_first; entry_offset != page_entry_offset;
+    for (entry_offset = first_offset; entry_offset != page_entry_offset;
 	 entry_offset = * (int *) (landing_buffer->buffer + entry_offset))
       {
 	qfile_type_list_note_tuple (&list_id->type_list,
@@ -573,7 +534,7 @@ hjoin_prepend_pages_to_part_list (THREAD_ENTRY *thread_p, HASHJOIN_SPLIT_WRITER 
 
   if (!is_staged)
     {
-      error = qmgr_copy_to_external_file_page (thread_p, &full_vpid, worker_tfile->tfile, full_page);
+      error = qfile_copy_to_external_file_page (thread_p, &pages, landing_buffer->page_image, worker_tfile->tfile);
     }
 
   return error;
@@ -595,10 +556,10 @@ hjoin_append_to_part_list (THREAD_ENTRY *thread_p, HASHJOIN_SPLIT_WRITER *writer
 {
   HASHJOIN_SPLIT_LANDING_BUFFER *landing_buffer;
   HASHJOIN_SPLIT_STAGING_BUFFER *staging_buffer;
+  HASHJOIN_WORKER_TFILE *worker_tfile;
   QFILE_LIST_ID *list_id;
-  PAGE_PTR *staged_page = NULL;
-  QFILE_TUPLE next_tuple;
-  int entry_offset = -1;
+  PAGE_PTR staged_page;
+  int entry_offset;
   int error = NO_ERROR;
 
   assert (thread_p != NULL);
@@ -607,6 +568,7 @@ hjoin_append_to_part_list (THREAD_ENTRY *thread_p, HASHJOIN_SPLIT_WRITER *writer
 
   landing_buffer = writer->landing_buffer;
   staging_buffer = writer->staging_buffer;
+  worker_tfile = writer->worker_tfile;
   assert (part_id < staging_buffer->page_cnt);
 
   list_id = writer->part_list_id[part_id];
@@ -621,57 +583,31 @@ hjoin_append_to_part_list (THREAD_ENTRY *thread_p, HASHJOIN_SPLIT_WRITER *writer
 
   assert (list_id->last_pgptr == NULL);
 
-  staged_page = &staging_buffer->pages[part_id];
-  if (*staged_page == NULL)
+  staged_page = hjoin_get_staged_page (staging_buffer, part_id);
+  if (staged_page == NULL)
     {
-      /* calloc, not db_private_alloc: the main thread frees the pages of all writers */
-      *staged_page = (PAGE_PTR) calloc (1, DB_PAGESIZE);
-      if (*staged_page == NULL)
-	{
-	  er_set (ER_ERROR_SEVERITY, ARG_FILE_LINE, ER_OUT_OF_VIRTUAL_MEMORY, 1, (size_t) DB_PAGESIZE);
-	  return ER_OUT_OF_VIRTUAL_MEMORY;
-	}
+      return ER_OUT_OF_VIRTUAL_MEMORY;
     }
 
   if (tuple != NULL)
     {
-      next_tuple = tuple;
-    }
-  else
-    {
-      entry_offset = landing_buffer->part_first[part_id];
-      next_tuple = landing_buffer->buffer + entry_offset + HASHJOIN_SPLIT_LANDING_ENTRY_HEADER_SIZE;
+      return qfile_add_tuple_to_staged_page (thread_p, list_id, staged_page, worker_tfile->tfile, tuple, ovf_vpid,
+					     worker_tfile->free_vpids, &worker_tfile->free_vpid_cnt);
     }
 
-  while (next_tuple != NULL)
+  for (entry_offset = landing_buffer->part_first[part_id]; entry_offset != -1;
+       entry_offset = * (int *) (landing_buffer->buffer + entry_offset))
     {
-      error = qfile_add_tuple_to_staged_page (thread_p, list_id, *staged_page, writer->worker_tfile->tfile, next_tuple,
-					      ovf_vpid, writer->worker_tfile->free_vpids,
-					      &writer->worker_tfile->free_vpid_cnt);
+      error = qfile_add_tuple_to_staged_page (thread_p, list_id, staged_page, worker_tfile->tfile,
+					      landing_buffer->buffer + entry_offset + HASHJOIN_SPLIT_LANDING_ENTRY_HEADER_SIZE,
+					      NULL, worker_tfile->free_vpids, &worker_tfile->free_vpid_cnt);
       if (error != NO_ERROR)
 	{
-	  break;
-	}
-
-      if (entry_offset == -1)
-	{
-	  next_tuple = NULL;
-	}
-      else
-	{
-	  entry_offset = * (int *) (landing_buffer->buffer + entry_offset);
-	  if (entry_offset == -1)
-	    {
-	      next_tuple = NULL;
-	    }
-	  else
-	    {
-	      next_tuple = landing_buffer->buffer + entry_offset + HASHJOIN_SPLIT_LANDING_ENTRY_HEADER_SIZE;
-	    }
+	  return error;
 	}
     }
 
-  return error;
+  return NO_ERROR;
 }
 
 /*

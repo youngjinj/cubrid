@@ -4935,7 +4935,6 @@ qdump_print_hashjoin_stats_text (FILE * fp, xasl_node * xasl_p, int indent)
 	{
 	  indent -= 2;
 	}
-
     }
 
   /* parallel subquery or partitioned hash join */
@@ -4962,7 +4961,7 @@ qdump_print_hashjoin_stats_text (FILE * fp, xasl_node * xasl_p, int indent)
 static void
 qdump_print_hashjoin_stats_json (xasl_node * xasl_p, trace_json_t * parent)
 {
-  trace_json_t *split, *parallel, *build, *probe, *merge, *subquery;
+  trace_json_t *split, *parallel, *build, *probe, *subquery;
   trace_json_t *input;
 
   XASL_NODE *outer_xasl, *inner_xasl;
@@ -5180,7 +5179,6 @@ qdump_print_hashjoin_stats_json (xasl_node * xasl_p, trace_json_t * parent)
 	  trace_json_object_set_new (parent, "build", build);
 	  trace_json_object_set_new (parent, "probe", probe);
 	}
-
     }
 
   /* parallel subquery or partitioned hash join */

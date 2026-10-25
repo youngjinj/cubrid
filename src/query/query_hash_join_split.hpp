@@ -25,9 +25,10 @@
 #ifndef _QUERY_HASH_JOIN_SPLIT_HPP_
 #define _QUERY_HASH_JOIN_SPLIT_HPP_
 
+#include "memory_alloc.h"	/* DB_ALIGN, MAX_ALIGNMENT */
 #include "query_hash_join.h"	/* HASHJOIN_MANAGER, HASHJOIN_CONTEXT, HASHJOIN_SPLIT_INFO, HASHJOIN_STATUS */
 #include "query_list.h"		/* QFILE_LIST_ID, QFILE_TUPLE */
-#include "storage_common.h"	/* PAGE_PTR */
+#include "storage_common.h"	/* PAGE_PTR, DB_PAGESIZE */
 #include "system.h"		/* UINT32 */
 #include "thread_compat.hpp"	/* THREAD_ENTRY */
 
@@ -35,6 +36,20 @@
 
 struct qmgr_temp_file;
 typedef struct qmgr_temp_file QMGR_TEMP_FILE;
+
+/* most partitions of a split, the partition of NULL join keys included; a larger partition is split again before
+ * the join (hjoin_resplit_partitions) */
+#define HASHJOIN_PART_MAX_CNT 1024
+
+/* landing buffer of a split writer, shared by all partitions, so its size does not grow with the partition count */
+#define HASHJOIN_SPLIT_LANDING_BUFFER_SIZE (64 * DB_PAGESIZE)
+#define HASHJOIN_SPLIT_LANDING_ENTRY_HEADER_SIZE DB_ALIGN (sizeof (int), MAX_ALIGNMENT)
+
+/* free pages a worker tfile keeps as the places of new pages, when a partition is split again: the pages read while
+ * the staged pages of all partitions fill, and while the landing buffer of its writer fills, twice for pages that are
+ * not full; a page beyond them is not reused */
+#define HASHJOIN_SPLIT_FREE_PAGE_MAX_CNT \
+  (HASHJOIN_PART_MAX_CNT + 2 * HASHJOIN_SPLIT_LANDING_BUFFER_SIZE / DB_PAGESIZE)
 
 /* HASHJOIN_SPLIT_STAGING_BUFFER */
 typedef struct hashjoin_split_staging_buffer
@@ -56,9 +71,9 @@ typedef struct hashjoin_split_landing_buffer
   int *part_last;
   UINT32 *filled_parts;		/* partitions that have entries, in the order of their first entry */
   UINT32 filled_cnt;
-  /* Images of the pages a writer fills with the tuples of one partition before they are linked to its partition list
-   * (parallel split): the page being filled and the full one waiting for its next link. In the block of buffer. */
-  PAGE_PTR page_images[2];
+  /* Image of the last page a writer fills with the tuples of one partition before the pages are linked to its partition
+   * list (parallel split), waiting for its next link. In the block of buffer. */
+  PAGE_PTR page_image;
 } HASHJOIN_SPLIT_LANDING_BUFFER;
 
 /* HASHJOIN_SPLIT_WRITER */
