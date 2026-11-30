@@ -493,16 +493,15 @@ namespace parallel_query
     {
       task_execution_guard guard (thread_ref, m_task_manager);
 
-      spawn_manager *spawn_manager = nullptr;
-      HASHJOIN_CONTEXT *single_context = &m_manager->single_context;
+      xasl_clone_manager *clone_manager = nullptr;
       HASHJOIN_CONTEXT *context = nullptr;
       int error = NO_ERROR;
 
       TSCTIMEVAL total_build_time = { 0, 0 };
       TSCTIMEVAL total_probe_time = { 0, 0 };
 
-      spawn_manager = guard.get_spawn_manager ();
-      if (spawn_manager == nullptr)
+      clone_manager = guard.get_xasl_clone_manager ();
+      if (clone_manager == nullptr)
 	{
 	  assert_release_error (er_errid () != NO_ERROR);
 	  m_task_manager.handle_error (thread_ref);
@@ -540,12 +539,15 @@ namespace parallel_query
 	    }
 
 	  /* reuse TLS variables if already set */
-	  context->val_descr = spawn_manager->get_val_descr (single_context->val_descr);
-	  context->outptr_list = spawn_manager->get_outptr_list (single_context->outptr_list);
-	  context->during_join_pred = spawn_manager->get_during_join_pred (single_context->during_join_pred);
-	  context->after_join_pred = spawn_manager->get_after_join_pred (single_context->after_join_pred);
-	  context->outer.regu_list_pred = spawn_manager->get_outer_regu_list_pred (m_manager->outer->regu_list_pred);
-	  context->inner.regu_list_pred = spawn_manager->get_inner_regu_list_pred (m_manager->inner->regu_list_pred);
+	  if (clone_manager->open (m_manager) == NO_ERROR)
+	    {
+	      context->val_descr = clone_manager->get_val_descr ();
+	      context->outptr_list = clone_manager->get_outptr_list ();
+	      context->during_join_pred = clone_manager->get_during_join_pred ();
+	      context->after_join_pred = clone_manager->get_after_join_pred ();
+	      context->outer.regu_list_pred = clone_manager->get_outer_regu_list_pred ();
+	      context->inner.regu_list_pred = clone_manager->get_inner_regu_list_pred ();
+	    }
 
 	  if (er_errid () != NO_ERROR)
 	    {
@@ -561,7 +563,7 @@ namespace parallel_query
 	      TSC_ADD_TIMEVAL (total_probe_time, context->stats->probe.elapsed_time);
 	    }
 
-	  /* set to nullptr; cleaned up by clear_spawner after all tasks are done */
+	  /* set to nullptr; they belong to the clone, which the task guard releases */
 	  context->val_descr = nullptr;
 	  context->outptr_list = nullptr;
 	  context->during_join_pred = nullptr;
@@ -676,7 +678,7 @@ namespace parallel_query
     {
       task_execution_guard guard (thread_ref, m_task_manager);
 
-      spawn_manager *spawn_manager = nullptr;
+      xasl_clone_manager *clone_manager = nullptr;
       HASHJOIN_CONTEXT *single_context = &m_manager->single_context;
       int error = NO_ERROR;
 
@@ -687,8 +689,8 @@ namespace parallel_query
       assert (m_context->outer.list_scan_id.curr_pgptr == nullptr);
       assert (m_context->inner.list_scan_id.curr_pgptr == nullptr);
 
-      spawn_manager = guard.get_spawn_manager ();
-      if (spawn_manager == nullptr)
+      clone_manager = guard.get_xasl_clone_manager ();
+      if (clone_manager == nullptr)
 	{
 	  assert_release_error (er_errid () != NO_ERROR);
 	  m_task_manager.handle_error (thread_ref);
@@ -706,12 +708,15 @@ namespace parallel_query
 	}
 
       /* reuse TLS variables if already set */
-      m_context->val_descr = spawn_manager->get_val_descr (single_context->val_descr);
-      m_context->outptr_list = spawn_manager->get_outptr_list (single_context->outptr_list);
-      m_context->during_join_pred = spawn_manager->get_during_join_pred (single_context->during_join_pred);
-      m_context->after_join_pred = spawn_manager->get_after_join_pred (single_context->after_join_pred);
-      m_context->outer.regu_list_pred = spawn_manager->get_outer_regu_list_pred (m_manager->outer->regu_list_pred);
-      m_context->inner.regu_list_pred = spawn_manager->get_inner_regu_list_pred (m_manager->inner->regu_list_pred);
+      if (clone_manager->open (m_manager) == NO_ERROR)
+	{
+	  m_context->val_descr = clone_manager->get_val_descr ();
+	  m_context->outptr_list = clone_manager->get_outptr_list ();
+	  m_context->during_join_pred = clone_manager->get_during_join_pred ();
+	  m_context->after_join_pred = clone_manager->get_after_join_pred ();
+	  m_context->outer.regu_list_pred = clone_manager->get_outer_regu_list_pred ();
+	  m_context->inner.regu_list_pred = clone_manager->get_inner_regu_list_pred ();
+	}
 
       if (er_errid () != NO_ERROR)
 	{
@@ -827,7 +832,7 @@ cleanup:
 
       hjoin_scan_clear (&thread_ref, &m_context->hash_scan);
 
-      /* set to nullptr; cleaned up by clear_spawner after all tasks are done */
+      /* set to nullptr; they belong to the clone, which the task guard releases */
       m_context->val_descr = nullptr;
       m_context->outptr_list = nullptr;
       m_context->during_join_pred = nullptr;

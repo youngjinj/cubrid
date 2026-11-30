@@ -4792,7 +4792,7 @@ qdump_hashjoin_type_string (HASH_METHOD hash_method)
 static void
 qdump_print_hashjoin_stats_text (FILE * fp, xasl_node * xasl_p, int indent)
 {
-  XASL_NODE *outer_xasl, *inner_xasl;
+  XASL_NODE *outer_xasl, *inner_xasl, *xptr;
 
   HASHJOIN_PROC_NODE *proc;
   HASHJOIN_STATS_GROUP *stats_group;
@@ -4998,8 +4998,8 @@ qdump_print_hashjoin_stats_text (FILE * fp, xasl_node * xasl_p, int indent)
 	}
     }
 
-  /* parallel subquery or partitioned hash join */
-  if (xasl_p->px_executor != NULL || is_partition_parallel)
+  /* parallel subquery or partitioned hash join, or the subqueries the join's predicates read */
+  if (xasl_p->px_executor != NULL || is_partition_parallel || inner_xasl->next != NULL)
     {
       fprintf (fp, "%*cSUBQUERY (uncorrelated)\n", indent, ' ');
 
@@ -5010,8 +5010,15 @@ qdump_print_hashjoin_stats_text (FILE * fp, xasl_node * xasl_p, int indent)
 	  fprintf (fp, "\n");
 	}
 
-      qdump_print_stats_text (fp, outer_xasl, indent);
-      qdump_print_stats_text (fp, inner_xasl, indent);
+      if (xasl_p->px_executor != NULL || is_partition_parallel)
+	{
+	  qdump_print_stats_text (fp, outer_xasl, indent);
+	  qdump_print_stats_text (fp, inner_xasl, indent);
+	}
+      for (xptr = inner_xasl->next; xptr != NULL; xptr = xptr->next)
+	{
+	  qdump_print_stats_text (fp, xptr, indent);
+	}
     }
 }
 
@@ -5021,7 +5028,7 @@ qdump_print_hashjoin_stats_json (xasl_node * xasl_p, trace_json_t * parent)
   trace_json_t *split, *part_array, *parallel, *build, *probe, *merge, *subquery;
   trace_json_t *input, *profile, *rtf;
 
-  XASL_NODE *outer_xasl, *inner_xasl;
+  XASL_NODE *outer_xasl, *inner_xasl, *xptr;
 
   HASHJOIN_PROC_NODE *proc;
   HASHJOIN_STATS_GROUP *stats_group;
@@ -5264,8 +5271,8 @@ qdump_print_hashjoin_stats_json (xasl_node * xasl_p, trace_json_t * parent)
 	}
     }
 
-  /* parallel subquery or partitioned hash join */
-  if (xasl_p->px_executor != NULL || is_partition_parallel)
+  /* parallel subquery or partitioned hash join, or the subqueries the join's predicates read */
+  if (xasl_p->px_executor != NULL || is_partition_parallel || inner_xasl->next != NULL)
     {
       subquery = trace_json_array ();
 
@@ -5276,13 +5283,22 @@ qdump_print_hashjoin_stats_json (xasl_node * xasl_p, trace_json_t * parent)
 	  trace_json_array_append_new (subquery, input);
 	}
 
-      input = trace_json_object ();
-      qdump_print_stats_json (outer_xasl, input);
-      trace_json_array_append_new (subquery, input);
+      if (xasl_p->px_executor != NULL || is_partition_parallel)
+	{
+	  input = trace_json_object ();
+	  qdump_print_stats_json (outer_xasl, input);
+	  trace_json_array_append_new (subquery, input);
 
-      input = trace_json_object ();
-      qdump_print_stats_json (inner_xasl, input);
-      trace_json_array_append_new (subquery, input);
+	  input = trace_json_object ();
+	  qdump_print_stats_json (inner_xasl, input);
+	  trace_json_array_append_new (subquery, input);
+	}
+      for (xptr = inner_xasl->next; xptr != NULL; xptr = xptr->next)
+	{
+	  input = trace_json_object ();
+	  qdump_print_stats_json (xptr, input);
+	  trace_json_array_append_new (subquery, input);
+	}
 
       trace_json_object_set_new (parent, "SUBQUERY (uncorrelated)", subquery);
     }

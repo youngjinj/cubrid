@@ -155,6 +155,7 @@ static void qo_clear_projection_part_info (PARSER_CONTEXT * parser, PROJECTION_P
 static void qo_clear_projection_final_info (PARSER_CONTEXT * parser, PROJECTION_FINAL_INFO * final_info);
 
 static bool qo_check_pass_through_wrapper (QO_ENV * env, XASL_NODE * xasl);
+static PT_NODE *qo_move_hashjoin_subquery (PARSER_CONTEXT * parser, PT_NODE * node, void *arg, int *continue_walk);
 static bool qo_check_pass_through_hashjoin (QO_ENV * env, QO_PLAN * plan, BITSET * pred_set, BITSET * subqueries,
 					    PROJECTION_INFO * projection_info, PASS_THROUGH_INFO * pass_through_info);
 static PT_NODE *qo_check_pass_through_expr_pre (PARSER_CONTEXT * parser, PT_NODE * node, void *arg, int *continue_walk);
@@ -2530,7 +2531,6 @@ check_hashjoin_xasl (QO_ENV * env, XASL_NODE * xasl)
     {
       goto error_exit;
     }
-  assert (hashjoin_xasl->aptr_list->next->next == NULL);
 
   proc = &hashjoin_xasl->proc.hashjoin;
 
@@ -3376,6 +3376,40 @@ gen_outer (QO_ENV * env, QO_PLAN * plan, BITSET * subqueries, XASL_NODE * inner_
 }
 
 /*
+ * qo_move_hashjoin_subquery () - parser_walk_tree pre-function that moves the XASL of an uncorrelated subquery from
+ *				  the aptr list of the query's XASL to that of a hash join
+ *   return: node
+ *   parser(in):
+ *   node(in):
+ *   arg(in): the query's XASL and the hash join's (XASL_NODE *[2])
+ *   continue_walk(in/out):
+ */
+static PT_NODE *
+qo_move_hashjoin_subquery (PARSER_CONTEXT * parser, PT_NODE * node, void *arg, int *continue_walk)
+{
+  XASL_NODE *query_xasl = ((XASL_NODE **) arg)[0];
+  XASL_NODE *hashjoin_xasl = ((XASL_NODE **) arg)[1];
+  XASL_NODE *xasl, *aptr;
+
+  if (PT_IS_QUERY_NODE_TYPE (node->node_type))
+    {
+      xasl = (XASL_NODE *) node->info.query.xasl;
+      /* on the query's list: uncorrelated (pt_set_aptr ()) */
+      for (aptr = query_xasl->aptr_list; aptr != NULL && aptr != xasl; aptr = aptr->next)
+	;
+      if (aptr != NULL)
+	{
+	  query_xasl->aptr_list = pt_remove_xasl (query_xasl->aptr_list, xasl);
+	  hashjoin_xasl->aptr_list = pt_append_xasl (hashjoin_xasl->aptr_list, xasl);
+	}
+      /* the subquery is its own block */
+      *continue_walk = PT_LIST_WALK;
+    }
+
+  return node;
+}
+
+/*
  * gen_hashjoin() -
  *   return: XASL node for hash join execution; NULL on error.
  *   env(in): Optimization environment.
@@ -3408,6 +3442,11 @@ gen_hashjoin (QO_ENV * env, QO_PLAN * plan, BITSET * pred_set, BITSET * subqueri
 
   XASL_NODE *hashjoin_xasl = NULL;
   XASL_NODE *outer_xasl = NULL, *inner_xasl = NULL;
+  XASL_NODE *move_xasl[2];
+
+  BITSET_ITERATOR term_iter;
+  int term_index;
+  PT_NODE *term_expr;
 
   int parallelism;
 
@@ -3503,6 +3542,29 @@ gen_hashjoin (QO_ENV * env, QO_PLAN * plan, BITSET * pred_set, BITSET * subqueri
       goto error_exit;
     }
   hashjoin_xasl->parallelism = parallelism;
+
+  /* the join has the uncorrelated subqueries its predicates and its out list read: the thread that runs the join runs
+   * them before it (qexec_execute_mainblock_internal ()) and its parallel workers take the values of the scalar ones
+   * (xasl_clone_manager::inject_precomp_vals ()) */
+  move_xasl[0] = env->xasl;
+  move_xasl[1] = hashjoin_xasl;
+  for (term_index = bitset_iterate (&plan->plan_un.join.during_join_terms, &term_iter); term_index != -1;
+       term_index = bitset_next_member (&term_iter))
+    {
+      term_expr = QO_TERM_PT_EXPR (QO_ENV_TERM (env, term_index));
+      (void) parser_walk_tree (QO_ENV_PARSER (env), term_expr, qo_move_hashjoin_subquery, move_xasl, NULL, NULL);
+    }
+  for (term_index = bitset_iterate (&projection_info.after_join_pred_set, &term_iter); term_index != -1;
+       term_index = bitset_next_member (&term_iter))
+    {
+      term_expr = QO_TERM_PT_EXPR (QO_ENV_TERM (env, term_index));
+      (void) parser_walk_tree (QO_ENV_PARSER (env), term_expr, qo_move_hashjoin_subquery, move_xasl, NULL, NULL);
+    }
+  if (pass_through_info.wrapper_out_list != NULL)
+    {
+      (void) parser_walk_tree (QO_ENV_PARSER (env), pass_through_info.wrapper_out_list, qo_move_hashjoin_subquery,
+			       move_xasl, NULL, NULL);
+    }
 
   /* STEP 5: the wrapper over the join's list file */
   xasl = add_uncorrelated (env, xasl, hashjoin_xasl);
@@ -3987,6 +4049,7 @@ qo_to_xasl (QO_PLAN * plan, xasl_node * xasl)
 	  wrapper_out_list = QO_ENV_PT_TREE (env)->info.query.q.select.list;
 	}
 
+      env->xasl = xasl;
       xasl = gen_outer (env, plan, &EMPTY_SET, NULL, NULL, xasl, wrapper_out_list);
 
       lastxasl = xasl;
@@ -6776,12 +6839,11 @@ qo_init_projection_info (QO_ENV * env, QO_PLAN * plan, BITSET * pred_set, PROJEC
 	      (void) parser_walk_tree (parser, QO_TERM_PT_EXPR (term), pt_check_subquery_pre, NULL,
 				       pt_check_subquery_post, &has_subquery);
 	    }
-	  if (has_subquery)
+	  if (has_subquery && join_type == JOIN_INNER && qo_plan_semi_anti_join_type (inner_plan) == PT_JOIN_NONE)
 	    {
-	      /* An uncorrelated subquery could in principle stay in the probe loop,
-	       * since its value is fixed and the parallel spawner could share it once computed.
-	       * But that widens the spawner's coverage,
-	       * so for now defer it and evaluate the predicate in the parent scan. */
+	      /* An inner join gives the same rows whether the parent scan or the probe loop evaluates the predicate,
+	       * so the term stays with the parent scan. An outer/semi/anti join decides each outer row in the probe
+	       * loop, so its predicate has to stay there. */
 	      continue;
 	    }
 
@@ -7154,7 +7216,7 @@ qo_check_pass_through_hashjoin (QO_ENV * env, QO_PLAN * plan, BITSET * pred_set,
   PT_NODE *node, *name, *save_next;
 
   PT_NODE *wrapper_out_list;
-  bool has_expr, has_ineligible;
+  bool has_expr, has_ineligible, has_subquery;
   bool can_evaluate;
 
   PROJECTION_PART_INFO *outer_info, *inner_info;
@@ -7275,6 +7337,18 @@ qo_check_pass_through_hashjoin (QO_ENV * env, QO_PLAN * plan, BITSET * pred_set,
 			       &has_ineligible, NULL, NULL);
     }
 
+  if (has_ineligible)
+    {
+      /* a parallel join leaves the out list to the wrapper, which would read a subquery the join has */
+      has_subquery = false;
+      (void) parser_walk_tree (parser, wrapper_out_list, pt_check_subquery_pre, NULL, pt_check_subquery_post,
+			       &has_subquery);
+      if (has_subquery)
+	{
+	  return false;
+	}
+    }
+
   pass_through_info->has_expr = has_expr;
   pass_through_info->has_ineligible = has_ineligible;
 
@@ -7298,6 +7372,14 @@ qo_check_pass_through_expr_pre (PARSER_CONTEXT * parser, PT_NODE * node, void *a
 
   can_evaluate = (bool *) arg;
   assert (can_evaluate != NULL);
+
+  if (PT_IS_QUERY (node) && node->info.query.flag.uncorr_hoisted && node->info.query.xasl != NULL
+      && ((XASL_NODE *) node->info.query.xasl)->is_single_tuple)
+    {
+      /* an uncorrelated scalar subquery: the join runs it once (gen_hashjoin ()); it is its own block */
+      *continue_walk = PT_LIST_WALK;
+      return node;
+    }
 
   if (PT_IS_QUERY (node) || PT_IS_METHOD (node)
       || (PT_IS_EXPR_NODE (node) && qo_is_unshareable_expr (node))

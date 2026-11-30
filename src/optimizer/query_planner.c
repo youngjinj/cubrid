@@ -468,6 +468,7 @@ static PT_NODE *qo_check_session_state_expr (PARSER_CONTEXT * parser, PT_NODE * 
 static PT_NODE *qo_check_serial_subquery (PARSER_CONTEXT * parser, PT_NODE * tree, void *arg, int *continue_walk);
 static PT_NODE *qo_check_hjoin_term_expr (PARSER_CONTEXT * parser, PT_NODE * tree, void *arg, int *continue_walk);
 static PT_NODE *qo_skip_subquery (PARSER_CONTEXT * parser, PT_NODE * tree, void *arg, int *continue_walk);
+static PT_NODE *qo_check_hjoin_term_subquery (PARSER_CONTEXT * parser, PT_NODE * tree, void *arg, int *continue_walk);
 static int qo_query_serial_level (QO_ENV * env);
 static bool qo_check_orderby_skip_descending (QO_PLAN * plan);
 static bool qo_check_skip_term (QO_ENV * env, BITSET visited_segs, QO_TERM * term, BITSET * visited_terms,
@@ -11816,30 +11817,17 @@ qo_examine_hash_join (QO_INFO * info, JOIN_TYPE join_type, QO_INFO * outer, QO_I
   inner_node = QO_ENV_NODE (inner->env, bitset_first_member (&(inner->nodes)));
 
   /* The parser rejects a subquery in an ON clause, but view merging can bring one in.
-   * A hash outer/semi/anti join decides each outer row by its probe, which cannot run the subquery,
-   * so leave such a join to nested loops. */
+   * A hash outer/semi/anti join decides each outer row by its probe. The probe evaluates an uncorrelated subquery
+   * like any other operand, but it does not run a correlated one for each row, so leave such a join to nested
+   * loops. */
   if (IS_OUTER_JOIN_TYPE (join_type) || QO_NODE_IS_SEMI_ANTI_JOIN (inner_node))
     {
-      bool has_subquery;
-
       /* sarged_terms holds every term of this join, ON clause terms included (a semi join's are nowhere else) */
       for (bitset_index = bitset_iterate (sarged_terms, &bitset_iter); bitset_index != -1;
 	   bitset_index = bitset_next_member (&bitset_iter))
 	{
 	  term = QO_ENV_TERM (info->env, bitset_index);
-	  if (!QO_ON_COND_TERM (term))
-	    {
-	      continue;
-	    }
-
-	  /* QO_TERM_SUBQUERIES holds only correlated ones; walk the term for uncorrelated ones too. */
-	  has_subquery = !bitset_is_empty (&(QO_TERM_SUBQUERIES (term)));
-	  if (!has_subquery && QO_TERM_PT_EXPR (term) != NULL)
-	    {
-	      (void) parser_walk_tree (QO_ENV_PARSER (info->env), QO_TERM_PT_EXPR (term), pt_check_subquery_pre, NULL,
-				       pt_check_subquery_post, &has_subquery);
-	    }
-	  if (has_subquery)
+	  if (QO_ON_COND_TERM (term) && !bitset_is_empty (&(QO_TERM_SUBQUERIES (term))))
 	    {
 	      goto exit;	/* give up */
 	    }
@@ -20206,6 +20194,33 @@ qo_check_method_call_parallel_eligibility (PARSER_CONTEXT * parser, PT_NODE * tr
 }
 
 /*
+ * qo_check_hjoin_term_subquery () - parser_walk_tree pre-function that finds a subquery a parallel hash join worker
+ *				     cannot take the value of
+ *   return: tree
+ *   parser(in):
+ *   tree(in):
+ *   arg(in/out): a bool set at a subquery that is not an uncorrelated scalar one
+ *   continue_walk(in/out):
+ */
+static PT_NODE *
+qo_check_hjoin_term_subquery (PARSER_CONTEXT * parser, PT_NODE * tree, void *arg, int *continue_walk)
+{
+  bool *has_ineligible_node = (bool *) arg;
+
+  if (PT_IS_QUERY_NODE_TYPE (tree->node_type))
+    {
+      if (tree->info.query.correlation_level != 0 || !tree->info.query.flag.single_tuple)
+	{
+	  *has_ineligible_node = true;
+	}
+      /* the subquery is its own block */
+      *continue_walk = PT_LIST_WALK;
+    }
+
+  return tree;
+}
+
+/*
  * qo_check_hjoin_for_parallel_opt() -
  *   return: One of the following QO_PLAN_PARALLEL_OPT_USE values:
  *           - PLAN_PARALLEL_OPT_USE: Parallel hash join is enabled by hint.
@@ -20226,6 +20241,7 @@ qo_check_hjoin_for_parallel_opt (QO_PLAN * plan)
   int bitset_index;
 
   bool has_ineligible_node = false;
+  bool defers_subquery_terms;
   BITSET *term_sets[3];
   int set_index;
 
@@ -20295,6 +20311,10 @@ qo_check_hjoin_for_parallel_opt (QO_PLAN * plan)
   term_sets[1] = &plan->plan_un.join.after_join_terms;
   term_sets[2] = &plan->sarged_terms;
 
+  /* an inner join leaves a term with a subquery to the scan over its result (qo_init_projection_info ()) */
+  defers_subquery_terms = (plan->plan_un.join.join_type == JOIN_INNER
+			   && qo_plan_semi_anti_join_type (plan->plan_un.join.inner) == PT_JOIN_NONE);
+
   for (set_index = 0; set_index < 3; set_index++)
     {
       if (bitset_is_empty (term_sets[set_index]))
@@ -20325,6 +20345,12 @@ qo_check_hjoin_for_parallel_opt (QO_PLAN * plan)
 
 	  (void) parser_walk_tree (parser, expr, qo_skip_subquery, NULL, qo_check_hjoin_term_expr,
 				   &has_ineligible_node);
+	  if (!has_ineligible_node && !defers_subquery_terms)
+	    {
+	      /* The join evaluates the term with its subquery. A worker's copy of the predicate has its own copy of
+	       * the subquery, and takes only the value of a scalar one from the leader. */
+	      (void) parser_walk_tree (parser, expr, qo_check_hjoin_term_subquery, &has_ineligible_node, NULL, NULL);
+	    }
 
 	  if (has_ineligible_node)
 	    {

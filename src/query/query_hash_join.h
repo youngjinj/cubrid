@@ -372,6 +372,10 @@ typedef struct hashjoin_manager
   /* Copy of a member of XASL_STATE. */
   QUERY_ID query_id;
 
+  /* The join's node. A parallel worker finds the node in its clone by header.id, and copies the values of the
+   * subqueries in the node's aptr list, which the thread that runs the join ran before it, into the clone's. */
+  XASL_NODE *xasl;
+
   /* max_hash_list_scan_size, read once per join */
   UINT64 mem_limit;
 

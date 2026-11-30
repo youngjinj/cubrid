@@ -764,6 +764,7 @@ hjoin_init_manager (THREAD_ENTRY * thread_p, HASHJOIN_MANAGER * manager, XASL_NO
   manager->num_parallel_threads = xasl->parallelism;
 
   manager->query_id = query_id;
+  manager->xasl = xasl;
 
   manager->mem_limit = prm_get_bigint_value (PRM_ID_MAX_HASH_LIST_SCAN_SIZE);
 

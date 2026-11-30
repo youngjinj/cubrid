@@ -24,7 +24,7 @@
 
 #include "query_hash_join.h"
 
-#include "px_hash_join_spawn_manager.hpp"	/* parallel_query::hash_join::spawn_manager */
+#include "px_hash_join_xasl_clone_manager.hpp"	/* parallel_query::hash_join::xasl_clone_manager */
 #include "px_task_manager.hpp"
 #include "thread_entry.hpp"		/* cubthread::entry */
 #include "thread_entry_task.hpp"	/* cubthread::entry_task */
@@ -57,16 +57,16 @@ namespace parallel_query
 
 	inline ~task_execution_guard ()
 	{
-	  /* Tear down any spawn_manager TLS the task may have obtained via get_spawn_manager()
+	  /* Tear down any xasl_clone_manager TLS the task may have obtained via get_xasl_clone_manager()
 	   * before the base pops resource tracks. Safe no-op when never acquired (NULL-guarded inside). */
-	  spawn_manager::destroy_instance ();
+	  xasl_clone_manager::destroy_instance ();
 	}
 
-	/* Lazily obtain the per-worker spawn_manager TLS owned by this guard. Returns nullptr
+	/* Lazily obtain the per-worker xasl_clone_manager TLS owned by this guard. Returns nullptr
 	 * on allocation failure (er_errid set). Subsequent calls return the same instance. */
-	inline spawn_manager *get_spawn_manager ()
+	inline xasl_clone_manager *get_xasl_clone_manager ()
 	{
-	  return spawn_manager::get_instance (m_thread_ref);
+	  return xasl_clone_manager::get_instance (m_thread_ref);
 	}
     };
 

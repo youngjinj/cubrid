@@ -925,6 +925,12 @@ struct qo_env
    */
   PT_NODE *pt_tree;
 
+  /*
+   * The XASL node of pt_tree while the plan is translated (qo_to_xasl ()).
+   * Its aptr list has the tree's uncorrelated subqueries.
+   */
+  struct xasl_node *xasl;
+
   QO_SEGMENT *segs;
   QO_NODE *nodes;
   QO_EQCLASS *eqclasses;
