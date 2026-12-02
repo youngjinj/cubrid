@@ -217,8 +217,7 @@ namespace parallel_query
 	}
 
       {
-	THREAD_ENTRY *main_thread_p = thread_get_main_thread (thread_p);
-	task_manager task_mgr (px_worker_manager, *main_thread_p);
+	task_manager task_mgr (px_worker_manager, *thread_p);
 
 	for (int i = 0; i < range_cnt; i++)
 	  {

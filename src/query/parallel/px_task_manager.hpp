@@ -42,7 +42,7 @@ namespace parallel_query
   class task_manager
   {
     public:
-      task_manager (worker_manager *worker_manager, cubthread::entry &main_thread_ref);
+      task_manager (worker_manager *worker_manager, cubthread::entry &thread_ref);
 
       inline cubthread::entry &get_main_thread_ref () const noexcept
       {
@@ -68,7 +68,8 @@ namespace parallel_query
       worker_manager *m_worker_manager;
 
       cubthread::entry &m_main_thread_ref;
-      cuberr::context &m_main_error_context;
+      /* the direct parent's (the thread that made this manager), which passes the error up its own way */
+      cuberr::context &m_error_context;
 
       std::condition_variable m_all_tasks_done_cv;
       std::mutex m_active_tasks_mutex;

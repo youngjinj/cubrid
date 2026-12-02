@@ -60,8 +60,7 @@ namespace parallel_query
 
       task_cnt = manager->num_parallel_threads;
 
-      THREAD_ENTRY *main_thread_p = thread_get_main_thread (&thread_ref);
-      task_manager task_manager (manager->px_worker_manager, *main_thread_p);
+      task_manager task_manager (manager->px_worker_manager, thread_ref);
       split_task *task = nullptr;
 
       error = hjoin_init_shared_split_info (&thread_ref, manager, &shared_info);
@@ -180,8 +179,7 @@ error_exit:
 
       task_cnt = manager->num_parallel_threads;
 
-      THREAD_ENTRY *main_thread_p = thread_get_main_thread (&thread_ref);
-      task_manager task_manager (manager->px_worker_manager, *main_thread_p);
+      task_manager task_manager (manager->px_worker_manager, thread_ref);
       join_task *task = nullptr;
 
       if (thread_is_on_trace (&thread_ref))
@@ -500,8 +498,7 @@ error_exit:
 
       task_cnt = manager->num_parallel_threads;
 
-      THREAD_ENTRY *main_thread_p = thread_get_main_thread (&thread_ref);
-      task_manager task_manager (manager->px_worker_manager, *main_thread_p);
+      task_manager task_manager (manager->px_worker_manager, thread_ref);
       probe_task *task = nullptr;
 
       if (thread_is_on_trace (&thread_ref))

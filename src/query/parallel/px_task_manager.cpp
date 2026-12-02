@@ -30,10 +30,10 @@
 
 namespace parallel_query
 {
-  task_manager::task_manager (worker_manager *worker_manager, cubthread::entry &main_thread_ref)
+  task_manager::task_manager (worker_manager *worker_manager, cubthread::entry &thread_ref)
     : m_worker_manager (worker_manager)
-    , m_main_thread_ref (main_thread_ref)
-    , m_main_error_context (main_thread_ref.get_error_context())
+    , m_main_thread_ref (*thread_get_main_thread (&thread_ref))
+    , m_error_context (thread_ref.get_error_context())
     , m_all_tasks_done_cv ()
     , m_active_tasks_mutex ()
     , m_active_tasks (0)
@@ -78,7 +78,7 @@ namespace parallel_query
   {
     if (!m_has_error.exchange (true, std::memory_order_acq_rel))
       {
-	m_main_error_context.get_current_error_level ().swap (cuberr::context::get_thread_local_error ());
+	m_error_context.get_current_error_level ().swap (cuberr::context::get_thread_local_error ());
 	notify_stop ();
       }
     logtb_set_tran_index_interrupt (&thread_ref, thread_ref.tran_index, true);
