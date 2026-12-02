@@ -36,7 +36,7 @@
 namespace parallel_query
 {
   /*
-   * task_manager - tracks in-flight worker tasks and fans out error/interrupt state across them
+   * task_manager - tracks in-flight worker tasks and fans out error/stop state across them
    */
 
   class task_manager
@@ -62,7 +62,6 @@ namespace parallel_query
       void notify_stop ();
 
       bool check_interrupt (cubthread::entry &thread_ref);
-      void clear_interrupt (cubthread::entry &thread_ref);
 
     private:
       worker_manager *m_worker_manager;

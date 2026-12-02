@@ -146,8 +146,6 @@ cleanup:
       return error;
 
 error_exit:
-      task_manager.clear_interrupt (thread_ref);
-
       if (error == NO_ERROR || er_errid () == NO_ERROR)
 	{
 	  assert_release_error (er_errid () != NO_ERROR);
@@ -212,7 +210,6 @@ error_exit:
       if (task_manager.has_error ())
 	{
 	  assert_release_error (er_errid () != NO_ERROR);
-	  task_manager.clear_interrupt (thread_ref);
 	  return er_errid ();
 	}
 
@@ -592,8 +589,6 @@ cleanup:
       return error;
 
 error_exit:
-      task_manager.clear_interrupt (thread_ref);
-
       if (error == NO_ERROR || er_errid () == NO_ERROR)
 	{
 	  assert_release_error (er_errid () != NO_ERROR);

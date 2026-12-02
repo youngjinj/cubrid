@@ -228,7 +228,6 @@ namespace parallel_query
 
 	if (task_mgr.has_error ())
 	  {
-	    task_mgr.clear_interrupt (*thread_p);
 	    release_worker_stats (thread_p, manager);
 	    destroy_lists (thread_p, manager.m_outputs);
 	    free_and_init (type_list.domp);

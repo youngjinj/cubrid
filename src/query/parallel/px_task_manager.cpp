@@ -81,7 +81,6 @@ namespace parallel_query
 	m_error_context.get_current_error_level ().swap (cuberr::context::get_thread_local_error ());
 	notify_stop ();
       }
-    logtb_set_tran_index_interrupt (&thread_ref, thread_ref.tran_index, true);
   }
 
   void
@@ -109,15 +108,5 @@ namespace parallel_query
 	return true;
       }
     return false;
-  }
-
-  void
-  task_manager::clear_interrupt (cubthread::entry &thread_ref)
-  {
-    bool dummy = false;
-    if (logtb_get_check_interrupt (&thread_ref))
-      {
-	(void) logtb_is_interrupted_tran (&thread_ref, true, &dummy, thread_ref.tran_index);
-      }
   }
 } /* namespace parallel_query */
