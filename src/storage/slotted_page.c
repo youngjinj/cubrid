@@ -2444,6 +2444,57 @@ spage_update_record_in_place (PAGE_PTR page_p, SPAGE_HEADER * page_header_p, SPA
 }
 
 /*
+ * spage_update_record_into_hole () - test only (CBRD-28352 I2): write the grown record into the first hole between
+ *                                    records that holds it, instead of compacting the page
+ *   return: true if written
+ */
+static bool
+spage_update_record_into_hole (PAGE_PTR page_p, SPAGE_HEADER * page_header_p, SPAGE_SLOT * slot_p,
+			       const RECDES * record_descriptor_p, int space)
+{
+  unsigned int keys[IO_MAX_PAGE_SIZE / sizeof (SPAGE_SLOT)];
+  SPAGE_SLOT *s;
+  int n, i, prev_end, start, need;
+
+  if (page_header_p->num_slots > SPAGE_DB_PAGESIZE / (int) sizeof (SPAGE_SLOT))
+    {
+      return false;
+    }
+  need = record_descriptor_p->length;
+  s = spage_find_slot (page_p, page_header_p, 0, false);
+  for (n = 0, i = 0; i < page_header_p->num_slots; s--, i++)
+    {
+      if (s->offset_to_record != SPAGE_EMPTY_OFFSET && s != slot_p)
+	{
+	  keys[n++] = ((unsigned int) s->offset_to_record << 16) | (unsigned int) i;
+	}
+    }
+  std::sort (keys, keys + n);
+  prev_end = sizeof (SPAGE_HEADER);
+  for (i = 0; i <= n; i++)
+    {
+      int next = (i < n) ? (int) (keys[i] >> 16) : page_header_p->offset_to_free_area;
+
+      start = DB_ALIGN (prev_end, page_header_p->alignment);
+      if (next - start >= need)
+	{
+	  slot_p->offset_to_record = start;
+	  slot_p->record_length = record_descriptor_p->length;
+	  memcpy ((char *) page_p + start, record_descriptor_p->data, record_descriptor_p->length);
+	  page_header_p->total_free -= space;
+	  spage_verify_header (page_p);
+	  return true;
+	}
+      if (i < n)
+	{
+	  SPAGE_SLOT *r = spage_find_slot (page_p, page_header_p, keys[i] & 0xffff, false);
+	  prev_end = r->offset_to_record + r->record_length;
+	}
+    }
+  return false;
+}
+
+/*
  * spage_update_record_after_compact () -
  *   return:
  *
@@ -2484,6 +2535,12 @@ spage_update_record_after_compact (THREAD_ENTRY * thread_p, PAGE_PTR page_p, SPA
       spage_add_contiguous_free_space (page_p, old_waste);
       space = record_descriptor_p->length + new_waste;
       old_waste = 0;
+    }
+  else if (record_descriptor_p->length + new_waste > page_header_p->cont_free
+	   && spage_update_record_into_hole (page_p, page_header_p, slot_p, record_descriptor_p, space))
+    {
+      /* test only (I2): written into an existing hole, no compaction */
+      return SP_SUCCESS;
     }
   else if (record_descriptor_p->length + new_waste > page_header_p->cont_free)
     {
