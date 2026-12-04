@@ -289,7 +289,7 @@ struct eb_leaf
   {
     int64_t i;
     double d;
-    __int128 n;			/* EB_NUM: the signed coefficient at the column's scale */
+    unsigned char n[16];	/* EB_NUM: the __int128 coefficient at the column's scale (eb_leaf_num_get ()) */
   } k;				/* the constant for the current page */
 };
 
@@ -575,6 +575,22 @@ eb_num_signed (const EB_VEC * vec, int i, int *scale)
 {
   *scale = (vec->scales != NULL) ? vec->scales[i] : vec->scale;
   return (vec->etype == EB_N64) ? (__int128) ((const int64_t *) vec->data)[i] : ((const __int128 *) vec->data)[i];
+}
+
+/* EB_LEAF's NUMERIC constant, an __int128 copied in and out: the leaf array is only 8-byte aligned (eb_grow ()) */
+static inline __int128
+eb_leaf_num_get (const EB_LEAF * leaf)
+{
+  __int128 n;
+
+  memcpy (&n, leaf->k.n, sizeof (n));
+  return n;
+}
+
+static inline void
+eb_leaf_num_put (EB_LEAF * leaf, __int128 n)
+{
+  memcpy (leaf->k.n, &n, sizeof (n));
 }
 
 /* the signed coefficient eb_num_put () refuses (its magnitude needs the 128th bit) */
@@ -4218,7 +4234,7 @@ eb_num_leaf_constant (EB_LEAF * leaf, const DB_VALUE * k, int col_scale)
 	  return NO_ERROR;
 	}
       kv = nv.is_negative ? -(__int128) nv.coefficient : (__int128) nv.coefficient;	/* below 10^38 here */
-      leaf->k.n = kv * eb_pow10[d];
+      eb_leaf_num_put (leaf, kv * eb_pow10[d]);
       return NO_ERROR;
     }
   p10 = eb_pow10[-d];
@@ -4239,7 +4255,7 @@ eb_num_leaf_constant (EB_LEAF * leaf, const DB_VALUE * k, int col_scale)
 	q -= 1;
 	r += p10;
       }
-    leaf->k.n = q;
+    eb_leaf_num_put (leaf, q);
     if (r == 0)
       {
 	return NO_ERROR;
@@ -4788,7 +4804,7 @@ eb_raw_kid (EXPR_BATCH_PLAN * plan, EXPR_BATCH * batch, const EB_LEAF * leaf)
 #define EB_LEAF_KEEP(x, k) ((((x) < (k)) & lt) | (((x) == (k)) & eq) | (((x) > (k)) & gt))
     if (leaf->etype == EB_NUM)
       {
-	const __int128 k = leaf->k.n;
+	const __int128 k = eb_leaf_num_get (leaf);
 
 	if (pointed)
 	  {
